@@ -2,9 +2,9 @@
 
 This repository contains the code for the paper:
 <br>
-***Yet Another Traffic Classifier: A Masked Autoencoder Based Traffic Transformer with Multi-Level Flow Representation***
+***Conformalized Credal Regions for Trustworthy Encrypted Traffic Classification via Semantic Plausibility***
 <br>
-In Thirty-Seventh AAAI Conference on Artificial Intelligence (AAAI 2023).
+
 
 
 
@@ -65,19 +65,3 @@ python pre-train.py --batch_size 128 --blr 1e-3 --steps 150000 --mask_ratio 0.9
 ```
 python fine-tune.py --blr 2e-3 --epochs 200 --data_path ./data/ISCXVPN2016_MFR --nb_classes 7
 ```
-
-## Contact-Info
-
-Link to our laboratory: [SJTU-NSSL](https://github.com/NSSL-SJTU "SJTU-NSSL")
-
-[Ruijie Zhao](https://github.com/iZRJ)
-<br>
-Email: ruijiezhao@sjtu.edu.cn
-
-[Mingwei Zhan](https://github.com/zmw1216)
-<br>
-Email: mw.zhan@sjtu.edu.cn
-
-## Reference
-
-R. Zhao, M. Zhan, X. Deng, Y. Wang, Y. Wang, G. Gui, and Z. Xue, ``Yet Another Traffic Classifier: A Masked Autoencoder Based Traffic Transformer with Multi-Level Flow Representation,'' in AAAI Conference on Artificial Intelligence (AAAI'23), Washington, United States, Feb. 7--14, 2023, pp. 1--8.
