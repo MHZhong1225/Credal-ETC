@@ -1,343 +1,294 @@
 import argparse
 import datetime
-import json
 import numpy as np
 import os
 import time
 from pathlib import Path
 
+from sklearn.externals.array_api_compat.numpy import True_
+from utils.Dataloader import prepare_dataloaders
+
 import torch
 import torch.backends.cudnn as cudnn
-from torch.utils.tensorboard import SummaryWriter
-
+from torch.utils.tensorboard.writer import SummaryWriter
 import timm
-
-assert timm.__version__ == "0.3.2"  # version check
-from timm.models.layers import trunc_normal_
+assert timm.__version__ == "0.3.2"
 from timm.data.mixup import Mixup
 from timm.loss import LabelSmoothingCrossEntropy, SoftTargetCrossEntropy
-
-import os
-import PIL
-
-from torchvision import datasets, transforms
-
-import util.lr_decay as lrd
-import util.misc as misc
-from util.pos_embed import interpolate_pos_embed
-from util.misc import NativeScalerWithGradNormCount as NativeScaler
+from timm.models.layers import trunc_normal_
 
 import models_YaTC
+import utils.lr_decay as lrd
+import utils.misc as misc
+from utils.misc import NativeScalerWithGradNormCount as NativeScaler
+import utils.pos_embed as pos_embed
+from utils.engine import EarlyStopping, train_one_epoch, evaluate, compute_conformal_metrics
 
-from engine import train_one_epoch, evaluate
-
-
+# --------------------------------------------------------------------- #
+#                               ArgParser                               #
+# --------------------------------------------------------------------- #
 def get_args_parser():
-    parser = argparse.ArgumentParser('YaTC fine-tuning for traffic classification', add_help=False)
-    # 64
-    parser.add_argument('--batch_size', default=64, type=int,
-                        help='Batch size per GPU (effective batch size is batch_size * accum_iter * # gpus')
-    parser.add_argument('--epochs', default=200, type=int)
-    parser.add_argument('--accum_iter', default=1, type=int,
-                        help='Accumulate gradient iterations (for increasing the effective batch size under memory constraints)')
+    parser = argparse.ArgumentParser()
 
-    # Model parameters
-    parser.add_argument('--model', default='TraFormer_YaTC', type=str, metavar='MODEL',
-                        help='Name of model to train')
+    # ------ Training phases ------ #
+    g_train = parser.add_argument_group('Training')
+    g_train.add_argument('--batch_size', default=128, type=int)
+    g_train.add_argument('--phase1_epochs', type=int, default=5,
+                         help='Phase-I epochs (β=0)')
+    g_train.add_argument('--phase2_epochs', type=int, default=100,
+                         help='Phase-II epochs (β warm-up)')
+    g_train.add_argument('--phase3_epochs', type=int, default=50,
+                         help='Phase-III epochs (temperature fine-tune)')
+    g_train.add_argument('--alpha_cp', type=float, default=0.1,
+                         help='Significance level for conformal prediction')
+    g_train.add_argument('--accum_iter', default=1, type=int)
 
-    parser.add_argument('--input_size', default=40, type=int,
-                        help='images input size')
+    # ------ Early-stopping ------ #
+    g_train.add_argument('--es_patience', type=int, default=10)
+    g_train.add_argument('--es_min_delta', type=float, default=1e-3)
+    g_train.add_argument('--es_monitor_metric', type=str, default='acc1')
+    g_train.add_argument('--es_mode', type=str, default=None, choices=['min', 'max'])
 
-    parser.add_argument('--drop_path', type=float, default=0.1, metavar='PCT',
-                        help='Drop path rate (default: 0.1)')
+    # ------ Model ------ #
+    g_model = parser.add_argument_group('Model')
+    g_model.add_argument('--model', default='TraFormer_YaTC', type=str)
+    g_model.add_argument('--input_size', default=40, type=int)
+    g_model.add_argument('--drop_path', type=float, default=0.1)
+    g_model.add_argument('--finetune', default='output_dir/pretrained_model.pth')
 
-    # Optimizer parameters
-    parser.add_argument('--clip_grad', type=float, default=None, metavar='NORM',
-                        help='Clip gradient norm (default: None, no clipping)')
-    parser.add_argument('--weight_decay', type=float, default=0.05,
-                        help='weight decay (default: 0.05)')
+    # ------ Optimizer ------ #
+    g_optim = parser.add_argument_group('Optimizer')
+    g_optim.add_argument('--clip_grad', type=float, default=None)
+    g_optim.add_argument('--weight_decay', type=float, default=5e-2)
+    g_optim.add_argument('--lr', type=float, default=None)
+    g_optim.add_argument('--blr', type=float, default=2e-3)
+    g_optim.add_argument('--layer_decay', type=float, default=0.75)
+    g_optim.add_argument('--min_lr', type=float, default=1e-6)
+    g_optim.add_argument('--warmup_epochs', type=int, default=20)
 
-    parser.add_argument('--lr', type=float, default=None, metavar='LR',
-                        help='learning rate (absolute lr)')
-    parser.add_argument('--blr', type=float, default=2e-3, metavar='LR',
-                        help='base learning rate: absolute_lr = base_lr * total_batch_size / 256')
-    parser.add_argument('--layer_decay', type=float, default=0.75,
-                        help='layer-wise lr decay from ELECTRA/BEiT')
+    # ------ Augment ------ #
+    g_aug = parser.add_argument_group('Augmentation')
+    g_aug.add_argument('--smoothing', type=float, default=0.)
+    g_aug.add_argument('--mixup', type=float, default=0.)
+    g_aug.add_argument('--cutmix', type=float, default=0.)
 
-    parser.add_argument('--min_lr', type=float, default=1e-6, metavar='LR',
-                        help='lower lr bound for cyclic schedulers that hit 0')
-#20
-    parser.add_argument('--warmup_epochs', type=int, default=20, metavar='N',
-                        help='epochs to warmup LR')
+    # ------ Data ------ #
+    g_data = parser.add_argument_group('Data')
+    g_data.add_argument('--mfr_root', default='./data/ISCXVPN2016/OUT/MFR')
+    g_data.add_argument('--data_path', default='./data/ISCXVPN2016')
+    g_data.add_argument('--nb_classes', default=-1, type=int)
+    g_data.add_argument('--shot', default=1000, type=int)
+    g_data.add_argument('--calib', default=0.1, type=float)
+    g_data.add_argument('--output_dir', default='')
+    g_data.add_argument('--log_dir', default='./output_dir')
+    g_data.add_argument('--device', default='cuda')
+    g_data.add_argument('--seed', default=0, type=int)
+    g_data.add_argument('--resume', default='')
+    g_data.add_argument('--start_epoch', default=0, type=int)
+    g_data.add_argument('--eval', action='store_true')
 
-    # Augmentation parameters
-    parser.add_argument('--color_jitter', type=float, default=None, metavar='PCT',
-                        help='Color jitter factor (enabled only when not using Auto/RandAug)')
-    parser.add_argument('--aa', type=str, default='rand-m9-mstd0.5-inc1', metavar='NAME',
-                        help='Use AutoAugment policy. "v0" or "original". " + "(default: rand-m9-mstd0.5-inc1)'),
-    parser.add_argument('--smoothing', type=float, default=0.1,
-                        help='Label smoothing (default: 0.1)')
-
-    # * Random Erase params
-    parser.add_argument('--reprob', type=float, default=0.25, metavar='PCT',
-                        help='Random erase prob (default: 0.25)')
-    parser.add_argument('--remode', type=str, default='pixel',
-                        help='Random erase mode (default: "pixel")')
-    parser.add_argument('--recount', type=int, default=1,
-                        help='Random erase count (default: 1)')
-    parser.add_argument('--resplit', action='store_true', default=False,
-                        help='Do not random erase first (clean) augmentation split')
-
-    # * Mixup params
-    parser.add_argument('--mixup', type=float, default=0,
-                        help='mixup alpha, mixup enabled if > 0.')
-    parser.add_argument('--cutmix', type=float, default=0,
-                        help='cutmix alpha, cutmix enabled if > 0.')
-    parser.add_argument('--cutmix_minmax', type=float, nargs='+', default=None,
-                        help='cutmix min/max ratio, overrides alpha and enables cutmix if set (default: None)')
-    parser.add_argument('--mixup_prob', type=float, default=1.0,
-                        help='Probability of performing mixup or cutmix when either/both is enabled')
-    parser.add_argument('--mixup_switch_prob', type=float, default=0.5,
-                        help='Probability of switching to cutmix when both mixup and cutmix enabled')
-    parser.add_argument('--mixup_mode', type=str, default='batch',
-                        help='How to apply mixup/cutmix params. Per "batch", "pair", or "elem"')
-    parser.add_argument('--finetune', default='./output_dir/pretrained-model.pth',
-                        help='finetune from checkpoint')
-    parser.add_argument('--data_path', default='./data/ISCXVPN2016_MFR', type=str,
-                        help='dataset path')
-    parser.add_argument('--nb_classes', default=7, type=int,
-                        help='number of the classification types')
-    parser.add_argument('--output_dir', default='',
-                        help='path where to save, empty for no saving')
-    parser.add_argument('--log_dir', default='./output_dir',
-                        help='path where to tensorboard log')
-    parser.add_argument('--device', default='cuda',
-                        help='device to use for training / testing')
-    parser.add_argument('--seed', default=0, type=int)
-    parser.add_argument('--resume', default='',
-                        help='resume from checkpoint')
-
-    parser.add_argument('--start_epoch', default=0, type=int, metavar='N',
-                        help='start epoch')
-    parser.add_argument('--eval', action='store_true',
-                        help='Perform evaluation only')
-    parser.add_argument('--dist_eval', action='store_true', default=False,
-                        help='Enabling distributed evaluation (recommended during training for faster monitor')
-    parser.add_argument('--num_workers', default=10, type=int)
-    parser.add_argument('--pin_mem', action='store_true',
-                        help='Pin CPU memory in DataLoader for more efficient (sometimes) transfer to GPU.')
-    parser.add_argument('--no_pin_mem', action='store_false', dest='pin_mem')
-    parser.set_defaults(pin_mem=True)
-
-    # distributed training parameters
-    parser.add_argument('--world_size', default=1, type=int,
-                        help='number of distributed processes')
-    parser.add_argument('--local_rank', default=-1, type=int)
-    parser.add_argument('--dist_on_itp', action='store_true')
-    parser.add_argument('--dist_url', default='env://',
-                        help='url used to set up distributed training')
-
+    # ------ Soft-label & CP ------ #
+    g_train.add_argument('--beta_soft', type=float, default=0.2)
+    g_train.add_argument('--temp_soft', type=float, default=0.1)
+    g_train.add_argument('--ihds', action='store_true')
+    g_train.add_argument('--disable_soft', action='store_true',
+                        help='Use plain hard labels, no soft label λ.')
     return parser
 
-def build_dataset(is_train, args):
-    mean = [0.5]
-    std = [0.5]
 
-    transform = transforms.Compose([
-        transforms.Grayscale(num_output_channels=1),
-        transforms.ToTensor(),
-        transforms.Normalize(mean, std),
-    ])
-    root = os.path.join(args.data_path, 'train' if is_train else 'test')
-    dataset = datasets.ImageFolder(root, transform=transform)
-
-    print(dataset)
-
-    return dataset
-
-def main(args):
-    misc.init_distributed_mode(args)
-
-    print('job dir: {}'.format(os.path.dirname(os.path.realpath(__file__))))
-    print("{}".format(args).replace(', ', ',\n'))
-
+# --------------------------------------------------------------------- #
+#                           Setup utilities                             #
+# --------------------------------------------------------------------- #
+def setup(args):
+    print('Job dir:', os.path.dirname(os.path.realpath(__file__)))
+    print("Command line args:\n" + " ".join(f"{k}={v}" for k, v in vars(args).items()))
     device = torch.device(args.device)
-
-    # fix the seed for reproducibility
-    seed = args.seed + misc.get_rank()
-    torch.manual_seed(seed)
-    np.random.seed(seed)
-
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
     cudnn.benchmark = True
+    return device
 
-    dataset_train = build_dataset(is_train=True, args=args)
-    dataset_val = build_dataset(is_train=False, args=args)
 
-    labels = dataset_val.classes
-
-    if True:  # args.distributed:
-        num_tasks = misc.get_world_size()
-        global_rank = misc.get_rank()
-        sampler_train = torch.utils.data.DistributedSampler(
-            dataset_train, num_replicas=num_tasks, rank=global_rank, shuffle=True
-        )
-        print("Sampler_train = %s" % str(sampler_train))
-        if args.dist_eval:
-            if len(dataset_val) % num_tasks != 0:
-                print('Warning: Enabling distributed evaluation with an eval dataset not divisible by process number. '
-                      'This will slightly alter validation results as extra duplicate entries are added to achieve '
-                      'equal num of samples per-process.')
-            sampler_val = torch.utils.data.DistributedSampler(
-                dataset_val, num_replicas=num_tasks, rank=global_rank,
-                shuffle=True)  # shuffle=True to reduce monitor bias
-        else:
-            sampler_val = torch.utils.data.SequentialSampler(dataset_val)
-    else:
-        sampler_train = torch.utils.data.RandomSampler(dataset_train)
-        sampler_val = torch.utils.data.SequentialSampler(dataset_val)
-
-    if global_rank == 0 and args.log_dir is not None and not args.eval:
-        os.makedirs(args.log_dir, exist_ok=True)
-        log_writer = SummaryWriter(log_dir=args.log_dir)
-    else:
-        log_writer = None
-
-    data_loader_train = torch.utils.data.DataLoader(
-        dataset_train, sampler=sampler_train,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        pin_memory=args.pin_mem,
-        drop_last=True,
-    )
-
-    data_loader_val = torch.utils.data.DataLoader(
-        dataset_val, sampler=sampler_val,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        pin_memory=args.pin_mem,
-        drop_last=False
-    )
-
-    mixup_fn = None
-    mixup_active = args.mixup > 0 or args.cutmix > 0. or args.cutmix_minmax is not None
-    if mixup_active:
-        print("Mixup is activated!")
-        mixup_fn = Mixup(
-            mixup_alpha=args.mixup, cutmix_alpha=args.cutmix, cutmix_minmax=args.cutmix_minmax,
-            prob=args.mixup_prob, switch_prob=args.mixup_switch_prob, mode=args.mixup_mode,
-            label_smoothing=args.smoothing, num_classes=args.nb_classes)
-
+# --------------------------------------------------------------------- #
+#                  Build model / optimizer / criterion                  #
+# --------------------------------------------------------------------- #
+def build_model_optimizer(args, device):
     model = models_YaTC.__dict__[args.model](
-        num_classes=args.nb_classes,
-        drop_path_rate=args.drop_path,
-    )
+        num_classes=args.nb_classes, drop_path_rate=args.drop_path)
 
     if args.finetune and not args.eval:
-        checkpoint = torch.load(args.finetune, map_location='cpu')
-        print("Load pre-trained checkpoint from: %s" % args.finetune)
-        checkpoint_model = checkpoint['model']
+        ckpt = torch.load(args.finetune, map_location='cpu')
+        print(f'Load pre-trained checkpoint: {args.finetune}')
+        ckpt_model = ckpt['model']
         state_dict = model.state_dict()
         for k in ['head.weight', 'head.bias']:
-            if k in checkpoint_model and checkpoint_model[k].shape != state_dict[k].shape:
-                print(f"Removing key {k} from pretrained checkpoint")
-                del checkpoint_model[k]
-
-        # interpolate position embedding
-        interpolate_pos_embed(model, checkpoint_model)
-
-        # load pre-trained model
-        msg = model.load_state_dict(checkpoint_model, strict=False)
+            if k in ckpt_model and ckpt_model[k].shape != state_dict[k].shape:
+                print('Remove', k)
+                del ckpt_model[k]
+        pos_embed.interpolate_pos_embed(model, ckpt_model)
+        msg = model.load_state_dict(ckpt_model, strict=False)
         print(msg)
-
-        # manually initialize fc layer
         trunc_normal_(model.head.weight, std=2e-5)
 
     model.to(device)
 
-    model_without_ddp = model
-    n_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    # ---- learnable global temperature ---- #
+    temp_param = torch.nn.Parameter(torch.ones(1, device=device) * args.temp_soft)
+    temp_param.requires_grad_(False)
+    model.temp_param = temp_param  # attach
 
-    print("Model = %s" % str(model_without_ddp))
-    print('number of params (M): %.2f' % (n_parameters / 1.e6))
+    eff_bs = args.batch_size * args.accum_iter
+    if args.lr is None:
+        args.lr = args.blr * eff_bs / 256
 
-    eff_batch_size = args.batch_size * args.accum_iter * misc.get_world_size()
-
-    if args.lr is None:  # only base_lr is specified
-        args.lr = args.blr * eff_batch_size / 256
-
-    print("base lr: %.2e" % (args.lr * 256 / eff_batch_size))
-    print("actual lr: %.2e" % args.lr)
-
-    print("accumulate grad iterations: %d" % args.accum_iter)
-    print("effective batch size: %d" % eff_batch_size)
-
-    if args.distributed:
-        model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[args.gpu])
-        model_without_ddp = model.module
-
-    # build optimizer with layer-wise lr decay (lrd)
-    param_groups = lrd.param_groups_lrd(model_without_ddp, args.weight_decay,
-                                        no_weight_decay_list=model_without_ddp.no_weight_decay(),
-                                        layer_decay=args.layer_decay
-                                        )
+    print(f'Effective BS: {eff_bs} | LR: {args.lr:.2e}')
+    param_groups = lrd.param_groups_lrd(
+        model, args.weight_decay,
+        no_weight_decay_list=model.no_weight_decay(),
+        layer_decay=args.layer_decay)
+    param_groups.append({'params': [temp_param], 'lr': 0.0})  # frozen at start
     optimizer = torch.optim.AdamW(param_groups, lr=args.lr)
     loss_scaler = NativeScaler()
 
+    mixup_fn = None
+    if args.mixup > 0. or args.cutmix > 0.:
+        mixup_fn = Mixup(mixup_alpha=args.mixup, cutmix_alpha=args.cutmix,
+                         prob=0.5, switch_prob=0.5, mode='batch',
+                         label_smoothing=args.smoothing,
+                         num_classes=args.nb_classes)
+
     if mixup_fn is not None:
-        # smoothing is handled with mixup label transform
         criterion = SoftTargetCrossEntropy()
     elif args.smoothing > 0.:
         criterion = LabelSmoothingCrossEntropy(smoothing=args.smoothing)
     else:
         criterion = torch.nn.CrossEntropyLoss()
 
-    print("criterion = %s" % str(criterion))
+    misc.load_model(args, model_without_ddp=model,
+                    optimizer=optimizer, loss_scaler=loss_scaler)
 
-    misc.load_model(args=args, model_without_ddp=model_without_ddp, optimizer=optimizer, loss_scaler=loss_scaler)
+    n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f'Params (M): {n_params/1e6:.2f}')
+
+    return model, optimizer, loss_scaler, criterion, mixup_fn, n_params, temp_param
+
+
+# --------------------------------------------------------------------- #
+#                           Train / Evaluate                            #
+# --------------------------------------------------------------------- #
+def train_and_evaluate(args, device, model,
+                       dl_train, dl_val, labels,
+                       optimizer, criterion, scaler,
+                       mixup_fn, log_writer, n_params, temp_param):
+
+    p1, p2 = args.phase1_epochs, args.phase2_epochs
+    p12, p3 = p1 + p2, args.phase3_epochs
+    total_epochs = p12 + p3
+    print(f'Start training for {total_epochs} epochs')
+
+    early_stop = EarlyStopping(args.es_patience, args.es_min_delta,
+                               args.es_monitor_metric, args.es_mode)
+
+    for epoch in range(args.start_epoch, total_epochs):
+
+        # ---------- Phase scheduling ---------- #
+        if epoch < p1:                  # Phase-I
+            beta = 0.0
+            temp_param.requires_grad_(False)
+            for p in model.parameters():
+                p.requires_grad_(True)
+
+        elif epoch < p12:              # Phase-II
+            # pct = (epoch - p1) / p2
+            # beta = args.beta_soft * 0.5 * (1 - math.cos(math.pi * pct))
+
+            pct = (epoch - p1 + 1) / p2
+            beta = args.beta_soft * pct
+            temp_param.requires_grad_(False)
+
+        else:                          # Phase-III
+            beta = args.beta_soft
+            if not temp_param.requires_grad:
+                # freeze backbone once
+                for p in model.parameters():
+                    if p is not temp_param:
+                        p.requires_grad_(False)
+                temp_param.requires_grad_(True)
+                optimizer = torch.optim.Adam([temp_param],
+                                              lr=args.lr * 0.1)
+
+        args.beta_soft = beta
+        args.temp_soft = temp_param.item()
+
+        train_stats = train_one_epoch(model, criterion, dl_train, optimizer,
+                                      device, epoch, scaler,
+                                      args.clip_grad, mixup_fn,
+                                      log_writer=log_writer, args=args)
+
+        if epoch % 10 == 0:
+            val_stats = evaluate(dl_val, model, device)
+            acc1 = val_stats['acc1']
+            macro_f1 = val_stats['macro_f1']
+            print(f'Epoch {epoch}: acc={acc1:.4f}  F1={macro_f1:.4f}')
+
+            if early_stop(acc1, epoch, model, optimizer, scaler, args):
+                break
+
+
+# --------------------------------------------------------------------- #
+#                         Conformal Prediction                          #
+# --------------------------------------------------------------------- #
+def run_conformal_prediction(args, device, model,
+                             dl_calib, dl_test):
+    stats = compute_conformal_metrics(model,args,dl_calib, dl_test, device, alpha=args.alpha_cp, use_ihds=args.ihds)
+    print(f'\nCP Results (Alpha={args.alpha_cp}): cover={stats["empirical_coverage"]:.4f}  '
+          f'Average Prediction Set Size: {stats["average_prediction_set_size"]:.2f}  '
+          f'Conformal Threshold (q_hat): {stats["conformal_threshold"]:.4f}  '
+          f'FPR: {stats["fpr"]:.4f}')
+
+# --------------------------------------------------------------------- #
+#                                 Main                                  #
+# --------------------------------------------------------------------- #
+def main():
+    parser = get_args_parser()
+    args = parser.parse_args()
+
+    if args.output_dir:
+        Path(args.output_dir).mkdir(parents=True, exist_ok=True)
+
+    device = setup(args)
+    dl_train, dl_calib, dl_val, dl_test, labels = prepare_dataloaders(args)
+
+    args.nb_classes = len(labels)
+    model, optim, scaler, crit, mix_fn, n_params, temp_param = \
+        build_model_optimizer(args, device)
+
+    log_writer = None
+    # if args.log_dir and not args.eval:
+    #     os.makedirs(args.log_dir, exist_ok=True)
+    #     log_writer = SummaryWriter(args.log_dir)
 
     if args.eval:
-        test_stats = evaluate(data_loader_val, model, device)
-        print(f"Accuracy of the network on the {len(dataset_val)} test images: {test_stats['acc1']:.1f}%")
-        exit(0)
+        evaluate(dl_val, model, device)
+        run_conformal_prediction(args, device, model, dl_calib, dl_test)
+        return
 
-    print(f"Start training for {args.epochs} epochs")
-    start_time = time.time()
-    max_accuracy = 0.0
-    max_f1 = 0.0
+    train_and_evaluate(args, device, model,
+                       dl_train, dl_val, labels,
+                       optim, crit, scaler,
+                       mix_fn, log_writer, n_params, temp_param)
 
-    for epoch in range(args.start_epoch, args.epochs):
-        if args.distributed:
-            data_loader_train.sampler.set_epoch(epoch)
-        train_stats = train_one_epoch(
-            model, criterion, data_loader_train,
-            optimizer, device, epoch, loss_scaler,
-            args.clip_grad, mixup_fn,
-            log_writer=log_writer,
-            args=args
-        )
+    print('\n-- CP on calibration/test set --')
+    run_conformal_prediction(args, device, model, dl_calib, dl_test)
 
-        test_stats = evaluate(data_loader_val, model, device)
-
-        print(f"Accuracy of the network on the {len(dataset_val)} test images: {test_stats['acc1']:.4f}")
-        max_accuracy = max(max_accuracy, test_stats["acc1"])
-        print(f"F1 of the network on the {len(dataset_val)} test images: {test_stats['macro_f1']:.4f}")
-        max_f1 = max(max_f1, test_stats["macro_f1"])
-        print(f'Max Accuracy: {max_accuracy:.4f}')
-        print(f'Max F1: {max_f1:.4f}')
-
-        log_stats = {**{f'train_{k}': v for k, v in train_stats.items()},
-                     **{f'test_{k}': v for k, v in test_stats.items()},
-                     'epoch': epoch,
-                     'n_parameters': n_parameters}
-
-    total_time = time.time() - start_time
-    total_time_str = str(datetime.timedelta(seconds=int(total_time)))
-    print('Training time {}'.format(total_time_str))
+    print('\n-- Final evaluation on test set --')
+    final_stats = evaluate(dl_test, model, device, is_test=True, cla=labels)
+    print(f'Final acc={final_stats["acc1"]:.2f}  '
+          f'F1={final_stats["macro_f1"]:.4f}  '
+          f'FPR={final_stats["fpr"]:.4f}  '
+          f'FNR={final_stats["fnr"]:.4f}  '
+          )
 
 
 if __name__ == '__main__':
-    args = get_args_parser()
-    args = args.parse_args()
-    if args.output_dir:
-        Path(args.output_dir).mkdir(parents=True, exist_ok=True)
-    main(args)
+    main()

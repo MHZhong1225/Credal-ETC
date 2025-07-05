@@ -25,7 +25,8 @@ import models_YaTC
 import PIL
 
 from engine import pretrain_one_epoch
-
+print(torch.version.cuda)
+print(torch.cuda.get_device_name(0))
 
 def get_args_parser():
     parser = argparse.ArgumentParser('YaTC pre-training', add_help=False)
@@ -63,6 +64,7 @@ def get_args_parser():
 
     parser.add_argument('--warmup_epochs', type=int, default=25, metavar='N',
                         help='epochs to warmup LR')
+    parser.add_argument('--epochs', default=200, type=int)
 
     # Dataset parameters
     parser.add_argument('--data_path', default='./data/ISCXVPN2016_MFR', type=str,
