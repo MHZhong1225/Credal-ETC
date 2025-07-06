@@ -307,7 +307,6 @@ def main():
     level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(level=level,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-
     data_root = args.data_root.resolve()
     out_flow = args.data_root.resolve() /"OUT"/ "FLOW"
     out_mfr  = args.data_root.resolve() /"OUT"/ "MFR" 
@@ -343,10 +342,10 @@ def main():
     for csv_path in csv_files:
         df = pd.read_csv(csv_path)
         pcap_stem = csv_path.split('/')[-1].replace('_features.csv', '')
-        df['_id'] = [f"{pcap_stem}_{idx}" for idx in range(len(df))]
+        df['flow_id'] = [f"{pcap_stem}_{idx}" for idx in range(len(df))]
         dfs.append(df)
     all_df = pd.concat(dfs, ignore_index=True)
-    all_df.insert(0, '_id', all_df.pop('_id'))
+    all_df.insert(0, 'flow_id', all_df.pop('flow_id'))
     all_df.to_csv(f'{feature_out_dir.parent}/vpn_data.csv', index=False) # 'vpn_data' 'nonvpn_data' 'all_data'
     print(all_df.info())
     print(set(all_df['label']))

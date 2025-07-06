@@ -42,7 +42,7 @@ def train_val_test(df,sample_per_class=1000,splits=(0.1, 0.4, 0.5),output_prefix
 
 if __name__ == '__main__':
     output_prefix = '/home/icdm/code/trafficCOOP/YaTC/data/ISCXVPN2016'
-    df = pd.read_csv(f'{output_prefix}/OUT/vpn_data.csv') # 'vpn_data' 'nonvpn_data' 'all_data'
+    df = pd.read_csv(f'{output_prefix}/OUT/vpn_features_data.csv') # 'vpn_data' 'nonvpn_data' 'all_data'
     shot=1000
     print(f'总样本数: {len(df)}, 原始类别分布：')
     print(df['label'].value_counts())

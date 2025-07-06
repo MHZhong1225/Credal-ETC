@@ -27,10 +27,10 @@ class MRFDataset(Dataset):
     def __getitem__(self, idx):
         row = self.df.iloc[idx]
         label = row['label']
-        _id = row['_id']
+        flow_id = row['flow_id']
         
         # 根据规则拼接图片路径
-        pcap_stem, img_idx = _id.rsplit('_', 1)
+        pcap_stem, img_idx = flow_id.rsplit('_', 1)
         img_path = self.mfr_root / label / pcap_stem / f"flow_{img_idx}.png"
         
         try:
@@ -59,18 +59,18 @@ def prepare_dataloaders(args):
     val_df = pd.read_csv(os.path.join(args.data_path, few_shot, "val.csv"))
     test_df = pd.read_csv(os.path.join(args.data_path, few_shot, "test.csv"))
 
-    # ----- load & align soft labels by _id -----
+    # ----- load & align soft labels by flow_id -----
     soft_train = None
     if not args.disable_soft:
         soft_csv_path = os.path.join(args.data_path, few_shot, "soft_labels.csv")
         if os.path.exists(soft_csv_path):
             soft_df = pd.read_csv(soft_csv_path)
 
-            if "_id" not in soft_df.columns:
-                raise RuntimeError("soft_labels.csv 缺少 _id 列，无法对齐软标签")
+            if "flow_id" not in soft_df.columns:
+                raise RuntimeError("soft_labels.csv 缺少 flow_id 列，无法对齐软标签")
 
-            merged = train_df.merge(soft_df, on="_id", how="left")
-            sl_cols = [c for c in merged.columns if c.startswith("sl_") or c in soft_df.columns.difference(["_id"])]
+            merged = train_df.merge(soft_df, on="flow_id", how="left")
+            sl_cols = [c for c in merged.columns if c.startswith("sl_") or c in soft_df.columns.difference(["flow_id"])]
 
             train_classes = sorted(train_df["label"].unique())
             try:

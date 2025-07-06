@@ -26,53 +26,80 @@ CLS = [
 
 SYSTEM_MSG = ("You are an expert in encrypted traffic analysis. Given a flow summary, estimate the probability (0-1) that it belongs to each application class." "Return probabilities only.")
 
+# FEW_SHOT = (
+#     "### EXAMPLE 1\n"
+#     "Protocol: TCP, Dest-Port: 80, Duration: 4.7 s"
+#     "Answer: [1,0,0,0,0,0,0]"
+#     "###\n"
+#     "### EXAMPLE 2\n"
+#     "Protocol: UDP, Dest-Port: 1935, Duration: 12.4 s"
+#     "Answer: [0,0.05,0,0,0,0.7,0.15]"
+#     "###\n"
+# )
 FEW_SHOT = (
     "### EXAMPLE 1\n"
-    "Protocol: TCP, Dest-Port: 80, Duration: 4.7 s"
-    "Answer: [1,0,0,0,0,0,0]"
-    "###\n"
-    "### EXAMPLE 2\n"
-    "Protocol: UDP, Dest-Port: 1935, Duration: 12.4 s"
-    "Answer: [0,0.05,0,0,0,0.7,0.15]"
+    "A. Statistical Profile: Protocol: TCP, Dest-Port: 443, Duration: 0.6s ...\n"
+    "B. Textual Metadata: SNI: videosearch.ubuntu.com, DNS Queries: Not Available ...\n"
+    "Answer: [0,0.3,0,0,0,0,0.7]"
     "###\n"
 )
 
-TEMPLATE_EN = """### TASK
+Prompt_EN = """### TASK
 You will output **one single-line JSON array** of {n_cls} probabilities for the application classes listed below.
 APPLICATION CLASSES (keep order): {cls}
-[BACKGROUND INFORMATION]
-    Browsing: HTTPS traffic from general web Browse, which can sometimes co-exist with other activities.
-    Email: Generated using a Thunderbird client with SMTP/S, POP3/SSL, and IMAP/SSL protocols.
-    Chat: Instant messaging from Facebook Chat, Hangouts Chat, Skype Chat, ICQ, and AIM.
-    Streaming: Multimedia streaming from Youtube (HTML5/Flash) and Vimeo services.
-    filetransfer: File sending/receiving from Skype File Transfer, SFTP, and FTPS.
-    VoIP: Voice calls from Facebook Calls, Hangouts Calls, and Skype Calls.
-    traP2P: File sharing using BitTorrent clients like uTorrent and Transmission.
-    VPN-: All 'VPN-' prefixed traffic is the corresponding regular traffic tunneled through an external OpenVPN (UDP mode) service.
 
-FLOW DETAILS
-Protocol: {proto}, Dest-Port: {dport}, Duration: {duration:.2f} s
-Flow-Pkts/s: {flowPktsPerSecond:.2f}, Flow-Bytes/s: {flowBytesPerSecond:.2f}
-Stat-FIAT (ms): total={total_fiat:.1f},min={min_fiat:.1f},max={max_fiat:.1f},std={std_fiat:.1f}
-Stat-BIAT (ms): total={total_biat:.1f},min={min_biat:.1f},max={max_biat:.1f},std={std_biat:.1f}
-Flow-IAT (ms): min={min_flowiat:.1f},max={max_flowiat:.1f},std={std_flowiat:.1f}
-Active-Time (ms): min={min_active:.1f},max={max_active:.1f},std={std_active:.1f}
-Idle-Time (ms): min={min_idle:.1f},max={max_idle:.1f},std={std_idle:.1f}
-Pkt-Size-Avg: {average_pkt_size:.1f} B, Burstiness-Rate: {burstiness_rate:.2f}, Cov-IAT: {cov_iat:.3f}, Active/Idle-Ratio: {active_idle_ratio:.2f}
+### BACKGROUND INFORMATION
+- **Browse**: HTTPS traffic (TCP/443), often co-exists with other activities.
+- **Email**: From a Thunderbird client (SMTP/S, POP3/SSL, IMAP/SSL).
+- **Chat**: Instant messaging (Facebook, Hangouts, Skype, ICQ, AIM).
+- **Streaming**: Multimedia streaming (YouTube, Vimeo).
+- **File Transfer**: File transfer (Skype, SFTP, FTPS).
+- **VoIP**: Voice calls (Facebook, Hangouts, Skype).
+- **P2P**: Peer-to-peer file sharing (BitTorrent).
+- **Note**: "Not Available" means a field was empty for this specific flow.
 
-#### STEP 1 (Initial classification — ignore ground truth)
-Based solely on the provided flow summary, determine the most likely application class or classes for this flow. If multiple classes appear plausible, briefly list all plausible classes. Do not reference the ground-truth label in this step.
+---
+### COMPREHENSIVE FLOW ANALYSIS
 
-#### STEP 2 (Adjust)
+A. Statistical Profile (Behavioral Pattern)
+- Protocol: {proto}, Dest-Port: {dport}, Duration: {duration:.2f} s
+- Flow Rate: {flowPktsPerSecond:.1f} Pkts/s, {flowBytesPerSecond:.1f} Bytes/s
+- Packet IAT (ms): min={min_flowiat:.2f}, max={max_flowiat:.2f}, std={std_flowiat:.2f}
+- Packet Size Avg: {average_pkt_size:.1f} B
+
+B. Textual Metadata (Destination & Identity)
+- Destination Domains:
+  - SNI (TLS/QUIC): {sni}
+  - DNS Queries: {dns_queries}
+  - HTTP Host: {http_host}
+    *Analyst's Note: These fields directly reveal the intended server domain.*
+
+- Server Identity:
+  - Certificate Subject: {cert_subject}
+  - Certificate Issuer: {cert_issuer}
+    *Analyst's Note: These fields confirm the legal owner of the server.*
+
+- Client Application:
+  - HTTP User-Agent: {http_user_agent}
+    *Analyst's Note: This can explicitly identify the software that generated the traffic.*
+
+---
+### REASONING AND CLASSIFICATION
+
+#### STEP 1 (Initial Classification)
+Based on the comprehensive analysis of both the **Statistical Profile** and **Textual Metadata**, determine the most likely application class. List all plausible classes. Do not consider the Ground-truth Label yet.
+
+#### STEP 2 (Final Judgment)
 Ground-truth Label: {true_label}
-The Label is not necessarily the only classification. You can continue to adjust the probability distribution based on the first step. Now adjust the probability distribution:
-* If no other class is plausible, output probability 1 for the Ground-truth Label and 0 for every other class. 
-* Otherwise distribute probability mass across the classes you believe plausible.
-* The sum of all probabilities CANNOT be 0.
+Considering your analysis from STEP 1 and the provided ground-truth label, adjust the probability distribution.
+- If your analysis strongly confirms the ground-truth, assign probability 1.0 to it.
+- Otherwise, distribute the probability mass across all plausible classes.
+- The sum of all probabilities **MUST** be 1.0.
 
-**Final instruction:** Output only the single-line JSON array of {n_cls} probabilities, no explanation, no code-block.
+### FINAL OUTPUT
+**Instruction:** Output **only** the single-line JSON array of {n_cls} probabilities. Do not include any explanation or code-block formatting.
 """
-# * The sum of all probabilities MUST be 1.
+
 
 # --- Models and Temperatures ---
 MODEL_NAMES = [
@@ -85,22 +112,104 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 _MODEL_CACHE = {}
 
+# # --- Helper: build prompt for a row ---
+# def build_messages(row):
+#     vals = {}
+#     for k in row:
+#         try:
+#             vals[k] = float(row[k])
+#         except Exception:
+#             vals[k] = row[k]
+#     vals['true_label'] = row.get('label', '')
+#     vals['cls'] = str(CLS)
+#     user_content = FEW_SHOT + Prompt_EN.format(n_cls=len(CLS), **vals)
+#     return [
+#         {"role": "system", "content": SYSTEM_MSG},
+#         {"role": "user", "content": user_content},
+#     ]
+# --- Helper: build prompt for a row ---
+# def build_messages(row):
+#     """
+#     为CSV中的一行数据构建发送给模型的messages，并处理空字段。
+#     """
+#     # ==============================================================================
+#     #  ↓↓↓ 核心修改：处理空字段 ↓↓↓
+#     # ==============================================================================
+    
+#     # 1. 定义我们关心的所有元数据字段
+#     metadata_keys = [
+#         "sni", "quic_sni", "dns_queries", "http_host",
+#         "cert_dns_names", "cert_subject", "cert_issuer", "http_user_agent"
+#     ]
+    
+#     # 2. 复制一份row数据用于修改，避免改变原始数据
+#     vals = row.copy()
+    
+#     # 3. 遍历元数据字段，如果为空则替换为 "Not Available"
+#     for key in metadata_keys:
+#         # .get(key, '')确保即使列不存在也不会报错
+#         if not vals.get(key, '').strip(): 
+#             vals[key] = "Not Available"
+            
+#     # ==============================================================================
+
+#     # 保持其余逻辑不变
+#     vals['true_label'] = row.get('label', '')
+#     vals['cls'] = str(CLS)
+#     user_content = FEW_SHOT + Prompt_EN.format(n_cls=len(CLS), **vals)
+    
+#     return [
+#         {"role": "system", "content": SYSTEM_MSG},
+#         {"role": "user", "content": user_content},
+#     ]
+
+
 # --- Helper: build prompt for a row ---
 def build_messages(row):
-    vals = {}
-    for k in row:
-        try:
-            vals[k] = float(row[k])
-        except Exception:
-            vals[k] = row[k]
+    """
+    为CSV中的一行数据构建发送给模型的messages，
+    处理空文本字段，并确保数值类型正确。
+    """
+    # 1. 定义所有需要格式化为浮点数的统计字段
+    # 这些键名必须与你的CSV列名和Prompt中的占位符完全匹配
+    numeric_keys = [
+        'duration', 'flowPktsPerSecond', 'flowBytesPerSecond', 'total_fiat', 'min_fiat', 
+        'max_fiat', 'std_fiat', 'total_biat', 'min_biat', 'max_biat', 'std_biat', 'min_flowiat', 
+        'max_flowiat', 'std_flowiat', 'min_active', 'max_active', 'std_active', 'min_idle', 
+        'max_idle', 'std_idle', 'average_pkt_size', 'burstiness_rate', 'cov_iat', 'active_idle_ratio'
+    ]
+    
+    # 2. 定义所有文本元数据字段
+    metadata_keys = [
+        "sni", "quic_sni", "dns_queries", "http_host",
+        "cert_dns_names", "cert_subject", "cert_issuer", "http_user_agent"
+    ]
+    
+    vals = row.copy()
+    
+    # 3. 遍历所有字段进行类型转换和空值处理
+    for key, value in vals.items():
+        if key in numeric_keys:
+            try:
+                # 关键步骤：尝试将统计字段转换为浮点数
+                vals[key] = float(value)
+            except (ValueError, TypeError):
+                # 如果转换失败（比如值是空的或无效），则安全地设置为 0.0
+                vals[key] = 0.0
+        elif key in metadata_keys:
+            # 检查文本字段是否为空
+            if not str(value).strip():
+                vals[key] = "Not Available"
+    
+    # 4. 保持其余逻辑不变
     vals['true_label'] = row.get('label', '')
     vals['cls'] = str(CLS)
-    user_content = FEW_SHOT + TEMPLATE_EN.format(n_cls=len(CLS), **vals)
+    user_content = FEW_SHOT + Prompt_EN.format(n_cls=len(CLS), **vals)
+    
     return [
         {"role": "system", "content": SYSTEM_MSG},
         {"role": "user", "content": user_content},
     ]
-
 # --- Robust JSON parsing and normalization ---
 def parse_probs(text: str) -> List[float]:
     """
@@ -227,12 +336,12 @@ def main():
         ckpt_path = out_path.replace(".csv", f"_{model_tag}.csv")
         with open(ckpt_path, "w", newline="") as f_ck:
             w = csv.writer(f_ck)
-            header = ["_id"] + CLS            # assumes column named 'flow_id' exists
+            header = ["flow_id"] + CLS            # assumes column named 'flow_id' exists
             w.writerow(header)
 
 
             for flow_row, probs in zip(flows, model_rows):
-                fid = flow_row["_id"]           # primary key from original CSV
+                fid = flow_row["flow_id"]           # primary key from original CSV
                 w.writerow([fid] + [f"{x:.6f}" for x in probs])
         print(f"Checkpoint saved: {ckpt_path}")
 
@@ -266,10 +375,10 @@ def main():
     # --- save standalone soft‐label file WITH _id for alignment ---
     with open(out_path, "w", newline='') as f:
         writer = csv.writer(f)
-        header = ["_id"] + CLS              # primary key column
+        header = ["flow_id"] + CLS              # primary key column
         writer.writerow(header)
         for flow_row, row in zip(flows, out_rows):
-            fid = flow_row["_id"]
+            fid = flow_row["flow_id"]
             writer.writerow([fid] + [f"{x:.6f}" for x in row])
     print(f"Standalone soft-label file (with _id) saved: {out_path}")
 
