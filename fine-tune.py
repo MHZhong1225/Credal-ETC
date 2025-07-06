@@ -74,7 +74,7 @@ def get_args_parser():
 
     # ------ Data ------ #
     g_data = parser.add_argument_group('Data')
-    g_data.add_argument('--mfr_root', default='./data/ISCXVPN2016/OUT/MFR')
+    g_data.add_argument('--mfr_root', default='./data/ISCXVPN2016/OUT_UNIFIED/MFR')
     g_data.add_argument('--data_path', default='./data/ISCXVPN2016')
     g_data.add_argument('--nb_classes', default=-1, type=int)
     g_data.add_argument('--shot', default=1000, type=int)
