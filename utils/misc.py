@@ -12,14 +12,10 @@ from sklearn.metrics import confusion_matrix
 
 # inf = float('inf') # Using float('inf') directly is fine
 def plot_confusion_matrix(y_true, y_pred, class_labels, output_filename="confusion_matrix.pdf"):
-    """
-    计算、绘制并保存混淆矩阵热力图。
-    """
+
     cm = confusion_matrix(y_true, y_pred)
     
-    # 将混淆矩阵归一化，以百分比形式显示，更具可读性
     cm_normalized = cm.astype('float') / cm.sum(axis=1)[:, np.newaxis]
-    # 处理NaN（当某一行全为0时可能出现），将其替换为0
     cm_normalized = np.nan_to_num(cm_normalized)
 
     plt.figure(figsize=(8, 6), constrained_layout=True)
@@ -36,9 +32,9 @@ def plot_confusion_matrix(y_true, y_pred, class_labels, output_filename="confusi
 
     sns.heatmap(
         cm_normalized, 
-        annot=True,          # 在单元格中显示数值
-        fmt=".2f",           # 格式化为百分比，保留两位小数
-        cmap='BuGn',        # 使用蓝色系的热力图
+        annot=True,       
+        fmt=".2f",        
+        cmap='BuGn',      
         linewidths=.5,
         # xticklabels=class_labels,
         yticklabels=class_labels,
@@ -51,13 +47,11 @@ def plot_confusion_matrix(y_true, y_pred, class_labels, output_filename="confusi
     plt.xticks(rotation=0, ha="right") # 12
     plt.yticks(rotation=45)
     
-    # plt.tight_layout() # 自动调整布局
 
-    # plt.savefig(output_filename, dpi=300) # 保存为高分辨率图像
-    plt.savefig(output_filename, format='pdf') # , bbox_inches='tight'
-    plt.close() # 关闭图像，释放内存
+    plt.savefig(output_filename, format='pdf') 
+    plt.close()
     
-    print(f"✅ 混淆矩阵热力图已保存至: {output_filename}")
+    print(f"Save to: {output_filename}")
 
 class SmoothedValue(object):
     """Track a series of values and provide access to smoothed values over a
