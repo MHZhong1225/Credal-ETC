@@ -18,9 +18,9 @@ This repository contains the code for the paper:
 ---
 ## Overview
 
-<img src="Credal-ETC.png" style="zoom:50%;" >
+<img src="Credal-ETC.png" style="zoom:45%;" >
+Illustration of the proposed Credal-ETC
 
-Illustration of the proposed Credal-ETC.
 ---
 ## 2. Quick Start
 ```bash
