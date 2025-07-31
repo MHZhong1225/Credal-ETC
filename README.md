@@ -18,7 +18,7 @@ This repository contains the code for the paper:
 ---
 ## Overview
 
-<img src="Credal-ETC.png">
+<img src="Credal-ETC.png" style="zoom:50%;" >
 
 Illustration of the proposed Credal-ETC.
 ---
