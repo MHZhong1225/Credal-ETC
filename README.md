@@ -12,7 +12,7 @@ This repository contains the code for the paper:
 | [1&nbsp;·&nbsp;Overview](#1-overview) | What problem we solve and how |
 | [2&nbsp;·&nbsp;Quick Start](#2-quick-start) | One-command demo |
 | [3&nbsp;·&nbsp;Dataset & Pre-processing](#3-dataset--pre-processing) | From raw **PCAP** to train/val/test CSVs |
-| [4&nbsp;·&nbsp;Plausibility-Vector Generation](#4-plausibility-vector-generation) | Soft-label construction with LLM agents |
+| [4&nbsp;·&nbsp;Plausibility-Vector Generation](#4-plausibility-vector-generation) | Plausibility-Vector construction with LLM agents |
 | [5&nbsp;·&nbsp;Fine-tuned Checkpoints](#5-fine-tuned-checkpoints) | Ready-to-use models |
 | [6&nbsp;·&nbsp;Dependencies](#6-dependencies) | Exact software versions |
 ---
