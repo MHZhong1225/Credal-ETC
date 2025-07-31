@@ -1,7 +1,7 @@
 import os
 import pandas as pd
 
-def train_val_test(df,sample_per_class=1000,splits=(0.1, 0.4, 0.5),output_prefix=''):
+def train_val_test(df,sample_per_class=1000,splits=(0.4, 0.1, 0.5),output_prefix=''):
     # 1. 每类采样sample_per_class条，若不足自动全取
     def stratified_sample(x):
         n = min(len(x), sample_per_class)
@@ -41,9 +41,10 @@ def train_val_test(df,sample_per_class=1000,splits=(0.1, 0.4, 0.5),output_prefix
     test_df.to_csv(f'{save_path}/test.csv', index=False)
 
 if __name__ == '__main__':
-    output_prefix = '/home/icdm/code/trafficCOOP/YaTC/data/ISCXVPN2016'
-    df = pd.read_csv(f'{output_prefix}/OUT/vpn_features_data.csv') # 'vpn_data' 'nonvpn_data' 'all_data'
-    shot=1000
+    datasets = "ISCXTor" #ISCXVPN ISCXnonVPN ISCXTor USTCTFC
+    output_prefix = f'/home/icdm/code/Credal-ETC/data/{datasets}'
+    df = pd.read_csv(f'{output_prefix}/CSVs/features.csv') # 'vpn_data' 'nonvpn_data' 'all_data'
+    shot=3000
     print(f'总样本数: {len(df)}, 原始类别分布：')
     print(df['label'].value_counts())
-    train_val_test(df, sample_per_class=shot, splits=(0.1,0.4,0.5),output_prefix=output_prefix)
+    train_val_test(df, sample_per_class=shot, splits=(0.5,0.1,0.4),output_prefix=output_prefix)

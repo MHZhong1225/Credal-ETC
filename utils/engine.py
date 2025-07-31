@@ -1,266 +1,321 @@
 import math
 import sys
+import time
 from typing import Iterable, Optional
-from collections import defaultdict, deque
-from pathlib import Path # Added for Path usage in save_model
+from collections import defaultdict
 
 import torch
-import torch.nn.functional as F # Keep F for softmax
+import torch.nn.functional as F
+import numpy as np
+from utils.misc import plot_confusion_matrix
 
 from timm.data import Mixup
 from timm.utils import accuracy
+from sklearn.metrics import classification_report, precision_recall_fscore_support, confusion_matrix
 
-import utils.misc as misc # Changed from utils.misc
-import utils.lr_sched as lr_sched # Changed from utils.lr_sched
-
-from sklearn.metrics import accuracy_score, classification_report, precision_recall_fscore_support, confusion_matrix
-
-import matplotlib.pyplot as plt
-import numpy as np
+import utils.misc as misc
+import utils.lr_sched as lr_sched
 
 
-def pretrain_one_epoch(model: torch.nn.Module,
-                    data_loader: Iterable, optimizer: torch.optim.Optimizer,
-                    device: torch.device, epoch: int, loss_scaler,
-                    log_writer=None,
-                    model_without_ddp=None,
-                    args=None): # args=None if it's potentially missing attributes in static analysis
-    model.train(True)
-    metric_logger = misc.MetricLogger(delimiter="  ")
-    metric_logger.add_meter('steps', misc.SmoothedValue(window_size=1, fmt='{value:.0f}'))
-    metric_logger.add_meter('lr', misc.SmoothedValue(window_size=1, fmt='{value:.6f}'))
-    header = 'Epoch: [{}]'.format(epoch)
-    print_freq = 20
 
-    # These attributes are expected from args. Assuming args is always passed and valid.
-    # Added checks for linter complaints:
-    accum_iter = getattr(args, 'accum_iter', 1)
-    mask_ratio = getattr(args, 'mask_ratio', 0.0)
-    output_dir = getattr(args, 'output_dir', '')
-    save_steps_freq = getattr(args, 'save_steps_freq', 10000)
+@torch.no_grad()
+def compute_aps_metrics(model, args, calibration_data_loader, test_data_loader, device, alpha: float):
+    """Baseline 2: Adaptive Prediction Sets (APS)."""
+    model.eval()
+    cal_scores = []
+    for batch in calibration_data_loader:
+        samples, targets = batch[0], batch[1]
+        samples, targets = samples.to(device, non_blocking=True), targets.to(device, non_blocking=True)
+        probs = F.softmax(model(samples), dim=1)
+        p_true = probs.gather(1, targets.unsqueeze(1)).squeeze()
+        scores = 1 - p_true
+        cal_scores.extend(scores.cpu().numpy())
+    
+    n_cal = len(cal_scores)
 
-    optimizer.zero_grad()
+    # ==================== FIX HERE ====================
+    # 1. Convert list to numpy array
+    # 2. Change 'interpolation' to 'method'
+    cal_scores_np = np.array(cal_scores)
+    q_hat = np.quantile(cal_scores_np, q=math.ceil((n_cal + 1) * (1 - alpha)) / n_cal, method='higher')
+    # ==================================================
+    
+    # prob_mass_thresh = 1 - q_hat
+    prob_mass_thresh = 1- args.alpha_cp
+    
 
-    # if log_writer is not None:
-    #     print('log_dir: {}'.format(log_writer.log_dir))
+    n_cov, n_fp, set_sizes, total = 0, 0, [], 0
+    all_pred_sets, all_true_labels = [], []
+    cpu_times_per_batch = [] 
 
-    steps_of_one_epoch = len(data_loader)
+    for batch in test_data_loader:
+        samples, targets = batch[0], batch[1]
+        targets_np = targets.cpu().numpy()
+        probs = F.softmax(model(samples.to(device)), dim=1).cpu().numpy()
+        s_t = time.time()
 
-    for data_iter_step, (samples, _) in enumerate(metric_logger.log_every(data_loader, print_freq, header)):
-        steps = steps_of_one_epoch * epoch + data_iter_step
-        metric_logger.update(steps=int(steps))
+        for p, y in zip(probs, targets_np):
+            sorted_indices = np.argsort(-p)
+            cum_prob, pred_set = 0.0, []
+            for idx in sorted_indices:
+                cum_prob += p[idx]
+                pred_set.append(idx)
+                if cum_prob >= prob_mass_thresh: break
+            
+            all_pred_sets.append(pred_set)
+            all_true_labels.append(y)
 
-        # we use a per iteration (instead of per epoch) lr scheduler
-        if data_iter_step % accum_iter == 0:
-            lr_sched.adjust_learning_rate(optimizer, data_iter_step / len(data_loader) + epoch, args)
-
-        samples = samples.to(device, non_blocking=True)
-
-        with torch.amp.autocast(str(device)): # type: ignore[reportPrivateImportUsage]
-            loss, _, _ = model(samples, mask_ratio=mask_ratio)
-
-        loss_value = loss.item()
-
-        if not math.isfinite(loss_value):
-            print("Loss is {}, stopping training".format(loss_value))
-            sys.exit(1)
-
-        loss /= accum_iter
-        loss_scaler(loss, optimizer, parameters=model.parameters(),
-                    update_grad=(data_iter_step + 1) % accum_iter == 0)
-        if (data_iter_step + 1) % accum_iter == 0:
-            optimizer.zero_grad()
-
-        torch.cuda.synchronize()
-
-        metric_logger.update(loss=loss_value)
-
-        lr = optimizer.param_groups[0]["lr"]
-        metric_logger.update(lr=lr)
-
-        if log_writer is not None and (data_iter_step + 1) % accum_iter == 0:
-            """ We use epoch_1000x as the x-axis in tensorboard.
-            This calibrates different curves when batch size changes.
-            """
-            epoch_1000x = int((data_iter_step / len(data_loader) + epoch) * 1000)
-            log_writer.add_scalar('train_loss', loss_value, epoch_1000x)
-            log_writer.add_scalar('lr', lr, epoch_1000x)
-        if output_dir and steps % save_steps_freq == 0 and epoch > 0:
-            misc.save_model(
-                args=args, model=model, model_without_ddp=model_without_ddp, optimizer=optimizer,
-                loss_scaler=loss_scaler, epoch=epoch, name='step'+str(steps))
+            if y in pred_set: n_cov += 1
+            else: n_fp += 1
+            set_sizes.append(len(pred_set))
+            total += 1
+        e_t = time.time()
+        cpu_times_per_batch.append(e_t - s_t)
+    total_cpu_time = sum(cpu_times_per_batch)
+    avg_sample_time = total_cpu_time / total
+    print(f"Average CPU ftime per SAMPLE: {avg_sample_time * 1000:.4f} ms")
+    # vvv--- 修改返回的字典 ---vvv
+    return {"empirical_coverage": n_cov / total, "miscoverage_rate": n_fp / total, "average_prediction_set_size": float(np.mean(set_sizes)), "all_pred_sets": all_pred_sets, "all_true_labels": all_true_labels}
 
 
-    # gather the stats from all processes (no-op now)
-    metric_logger.synchronize_between_processes()
-    print("Averaged stats:", metric_logger)
-    return {k: meter.global_avg for k, meter in metric_logger.meters.items()}
+@torch.no_grad()
+def compute_regular_cp_metrics(model, args, calibration_data_loader, test_data_loader, device, alpha: float):
+    """Baseline 1: Regular Conformal Prediction."""
+    model.eval()
+    cal_scores = []
+    for batch in calibration_data_loader:
+        samples, targets = batch[0], batch[1]
+        samples, targets = samples.to(device, non_blocking=True), targets.to(device, non_blocking=True)
+        probs = F.softmax(model(samples), dim=1)
+        p_true = probs.gather(1, targets.unsqueeze(1)).squeeze()
+        scores = 1 - p_true
+        cal_scores.extend(scores.cpu().numpy())
+    
+    n_cal = len(cal_scores)
+    
+    # ==================== FIX HERE ====================
+    # 1. Convert list to numpy array
+    # 2. Change 'interpolation' to 'method'
+    cal_scores_np = np.array(cal_scores)
+    q_hat = np.quantile(cal_scores_np, q=math.ceil((n_cal + 1) * (1 - alpha)) / n_cal, method='higher')
+    # ==================================================
+
+    prob_thresh = 1 - q_hat
+    prob_thresh = 1- args.alpha_cp
+    cpu_times_per_batch = [] 
+
+    n_cov, n_fp, set_sizes, total = 0, 0, [], 0
+    all_pred_sets, all_true_labels = [], [] # <--- 新增
+    for samples, targets in test_data_loader:
+        samples, targets_np = samples.to(device, non_blocking=True), targets.cpu().numpy()
+        probs = F.softmax(model(samples), dim=1).cpu().numpy()
+        s_t = time.time()
+
+        for p, y in zip(probs, targets_np):
+            pred_set = np.where(p >= prob_thresh)[0]
+            if pred_set.size == 0: pred_set = np.array([p.argmax()])
+
+            all_pred_sets.append(pred_set) # <--- 新增
+            all_true_labels.append(y)      # <--- 新增
+            if y in pred_set: n_cov += 1
+            else: n_fp += 1
+            set_sizes.append(len(pred_set))
+            total += 1
+        e_t = time.time()
+        cpu_times_per_batch.append(e_t - s_t)
+    total_cpu_time = sum(cpu_times_per_batch)
+    avg_sample_time = total_cpu_time / total
+    print(f"Average CPU ftime per SAMPLE: {avg_sample_time * 1000:.4f} ms")
+    # vvv--- 修改返回的字典 ---vvv
+    return {"empirical_coverage": n_cov / total, "miscoverage_rate": n_fp / total, "average_prediction_set_size": float(np.mean(set_sizes)), "all_pred_sets": all_pred_sets, "all_true_labels": all_true_labels}
 
 
-def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
-                    data_loader: Iterable, optimizer: torch.optim.Optimizer,
-                    device: torch.device, epoch: int, loss_scaler,
-                    max_norm: float = 0,
-                    mixup_fn: Optional[Mixup] = None, log_writer=None,
-                    args=None):
-    """
-    三阶段训练的单 epoch：
-      • Phase-I  : β=0, 仅硬标签
-      • Phase-II : β 线性升至 args.beta_soft, 软标签蒸馏
-      • Phase-III: 冻结 backbone, 仅训练可学习温度 temp_param
-    """
+def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module, data_loader: Iterable, optimizer: torch.optim.Optimizer, device: torch.device, epoch: int, loss_scaler, max_norm: float = 0, mixup_fn: Optional[Mixup] = None, log_writer=None, args=None):
+    """Main training function for one epoch."""
     model.train(True)
     metric_logger = misc.MetricLogger(delimiter="  ")
     metric_logger.add_meter('lr', misc.SmoothedValue(window_size=1, fmt='{value:.6f}'))
     header = f'Epoch: [{epoch}]'
-    print_freq = len(data_loader) + 1     # 只打印收尾一次
-
-    accum_iter = getattr(args, 'accum_iter', 1)
+    print_freq = len(data_loader) + 1
     optimizer.zero_grad()
+    p1, p2 = args.p1, args.p2
 
-    pred_all, target_all = [], []
-
-    for data_iter_step, batch in enumerate(
-            metric_logger.log_every(data_loader, print_freq, header)):
+    for data_iter_step, batch in enumerate(metric_logger.log_every(data_loader, print_freq, header)):
         if not args.disable_soft:
             samples, targets, lams = batch
         else:
             samples, targets = batch
             lams = torch.zeros((targets.size(0), args.nb_classes))
             lams.scatter_(1, targets.unsqueeze(1), 1.0)
+        
         samples = samples.to(device, non_blocking=True)
         targets = targets.to(device, non_blocking=True)
-        lams    = lams.to(device, non_blocking=True).float()   # 软标签 λ
-        # ----- LR scheduler (per iter) -----
-        if data_iter_step % accum_iter == 0:
-            lr_sched.adjust_learning_rate(
-                optimizer, data_iter_step / len(data_loader) + epoch, args)
+        lams = lams.to(device, non_blocking=True).float()
 
-        # 可选 Mixup（只混 hard label，不改 λ）
+        if data_iter_step % args.accum_iter == 0:
+            lr_sched.adjust_learning_rate(optimizer, data_iter_step / len(data_loader) + epoch, args)
+
         if mixup_fn is not None:
             samples, targets = mixup_fn(samples, targets)
 
-        # ---------- forward -------------
-        with torch.amp.autocast(str(device)):
+        with torch.amp.autocast(device_type=args.device, dtype=torch.float16):
             logits = model(samples)
+            T_val = getattr(model, "temp_param", args.temp_soft).clamp(1e-4, 1e4)
+            probs = F.softmax(logits / T_val, dim=1)
 
-            # —— 温度缩放 —— #
-            T_param = getattr(model, "temp_param", None)
-            if T_param is None:
-                T_val = args.temp_soft              # Phase-I & II 固定温度
+            if epoch < p1:  # Phase-I: Hard labels only
+                ce_hard = criterion(logits, targets)
+                kl_soft = F.kl_div(F.log_softmax(logits / T_val, dim=1), lams, reduction='batchmean')
+                beta = args.beta_soft
+                loss = (1 - beta) * ce_hard + beta * kl_soft
             else:
-                T_val = T_param.clamp(1e-4, 1e4)    # Phase-III 可学习
-
-            probs = F.softmax(logits / T_val, dim=1)  # p̂(x)
-
-            # (1) 硬标签交叉熵
-            ce_hard = criterion(logits, targets)
-
-            # (2) 软标签 KL(λ ‖ p̂)
-            kl_soft = torch.sum(
-                lams * (torch.log(lams + 1e-8) - torch.log(probs + 1e-8)),
-                dim=1
-            ).mean()
-            # if args.beta_soft !=0:
-            beta = args.beta_soft                  # 来自主循环调度
-                
-            loss = (1-beta)*ce_hard + beta * kl_soft
-
-        # ---------- statistics ----------
-        pred = torch.argmax(probs, dim=1)
-        pred_all.extend(pred.cpu().numpy().astype(int))
-        target_all.extend(targets.cpu().numpy().astype(int))
+                ce_soft = criterion(logits, lams)
+                # ce_soft=1
+                ce_hard = criterion(logits, targets)
+                kl_soft = F.kl_div(F.log_softmax(logits / T_val, dim=1), lams, reduction='batchmean')
+                beta = args.beta_soft
+                loss = beta * ce_soft + beta * kl_soft + ce_hard*(1-beta)
 
         loss_value = loss.item()
         if not math.isfinite(loss_value):
             print(f"Loss is {loss_value}, stopping training"); sys.exit(1)
 
-        # ---------- backward ----------
-        loss /= accum_iter
-        loss_scaler(loss, optimizer, parameters=model.parameters(),
-                    update_grad=(data_iter_step + 1) % accum_iter == 0)
-        if (data_iter_step + 1) % accum_iter == 0:
+
+        loss /= args.accum_iter
+        loss_scaler(loss, optimizer, clip_grad=max_norm, parameters=model.parameters(), update_grad=(data_iter_step + 1) % args.accum_iter == 0)
+        
+        if (data_iter_step + 1) % args.accum_iter == 0:
             optimizer.zero_grad()
 
         torch.cuda.synchronize()
+        metric_logger.update(loss=loss_value, lr=optimizer.param_groups[0]["lr"])
 
-        metric_logger.update(loss=loss_value,
-                             lr=optimizer.param_groups[0]["lr"])
-
-        # optional TB logging
-        if log_writer is not None and (data_iter_step + 1) % accum_iter == 0:
-            step = int((data_iter_step / len(data_loader) + epoch) * 1000)
-            log_writer.add_scalar('loss', loss_value, step)
-            log_writer.add_scalar('lr',   optimizer.param_groups[0]["lr"], step)
-
-    # -------- epoch end ----------
     metric_logger.synchronize_between_processes()
     print("Averaged stats:", metric_logger)
     return {k: m.global_avg for k, m in metric_logger.meters.items()}
 
 
-@torch.no_grad()
-def evaluate(data_loader, model, device, is_test=False, cla=None):
-    criterion = torch.nn.CrossEntropyLoss()
+def train_one_epoch_cp(model: torch.nn.Module, criterion: torch.nn.Module, data_loader: Iterable, optimizer: torch.optim.Optimizer, device: torch.device, epoch: int, loss_scaler, max_norm: float = 0, mixup_fn: Optional[Mixup] = None, log_writer=None, args=None):
+    """Main training function for one epoch."""
+    model.train(True)
+    metric_logger = misc.MetricLogger(delimiter="  ")
+    metric_logger.add_meter('lr', misc.SmoothedValue(window_size=1, fmt='{value:.6f}'))
+    header = f'Epoch: [{epoch}]'
+    print_freq = len(data_loader) + 1
+    optimizer.zero_grad()
 
+    for data_iter_step, batch in enumerate(metric_logger.log_every(data_loader, print_freq, header)):
+
+        samples, targets = batch
+        lams = torch.zeros((targets.size(0), args.nb_classes))
+        lams.scatter_(1, targets.unsqueeze(1), 1.0)
+        
+        samples = samples.to(device, non_blocking=True)
+        targets = targets.to(device, non_blocking=True)
+        lams = lams.to(device, non_blocking=True).float()
+
+        if data_iter_step % args.accum_iter == 0:
+            lr_sched.adjust_learning_rate(optimizer, data_iter_step / len(data_loader) + epoch, args)
+
+        if mixup_fn is not None:
+            samples, targets = mixup_fn(samples, targets)
+
+        with torch.amp.autocast(device_type=args.device, dtype=torch.float16):
+            logits = model(samples)
+            T_val = getattr(model, "temp_param", args.temp_soft).clamp(1e-4, 1e4)
+            probs = F.softmax(logits / T_val, dim=1)
+            
+            loss = criterion(logits, targets)
+        loss_value = loss.item()
+        if not math.isfinite(loss_value):
+            print(f"Loss is {loss_value}, stopping training"); sys.exit(1)
+
+        loss /= args.accum_iter
+        loss_scaler(loss, optimizer, clip_grad=max_norm, parameters=model.parameters(), update_grad=(data_iter_step + 1) % args.accum_iter == 0)
+        
+        if (data_iter_step + 1) % args.accum_iter == 0:
+            optimizer.zero_grad()
+
+        torch.cuda.synchronize()
+        metric_logger.update(loss=loss_value, lr=optimizer.param_groups[0]["lr"])
+
+    metric_logger.synchronize_between_processes()
+    print("Averaged stats:", metric_logger)
+    return {k: m.global_avg for k, m in metric_logger.meters.items()}
+
+# engine.py
+# In utils/misc.py or a similar utility file
+
+
+def calculate_ece(softmax_outputs, true_labels, n_bins=15):
+    """
+    Calculates the Expected Calibration Error of a model.
+    
+    Args:
+        softmax_outputs (torch.Tensor): A tensor of shape (N, C) with softmax probabilities.
+        true_labels (torch.Tensor): A tensor of shape (N) with true labels.
+        n_bins (int): The number of bins to use for bucketing confidences.
+        
+    Returns:
+        float: The ECE value.
+    """
+    confidences, predictions = torch.max(softmax_outputs, 1)
+    accuracies = predictions.eq(true_labels)
+    
+    ece = 0.0
+    bin_boundaries = torch.linspace(0, 1, n_bins + 1)
+    
+    for i in range(n_bins):
+        in_bin = (confidences > bin_boundaries[i]) & (confidences <= bin_boundaries[i+1])
+        prop_in_bin = in_bin.float().mean()
+        
+        if prop_in_bin > 0:
+            accuracy_in_bin = accuracies[in_bin].float().mean()
+            avg_confidence_in_bin = confidences[in_bin].mean()
+            ece += torch.abs(avg_confidence_in_bin - accuracy_in_bin) * prop_in_bin
+            
+    return ece.item()
+@torch.no_grad()
+# 1. 修改函数定义，增加 args=None
+def evaluate(data_loader, model, device, is_test=False, cla=None, args=None):
+    """Evaluation function."""
+    criterion = torch.nn.CrossEntropyLoss()
     metric_logger = misc.MetricLogger(delimiter="  ")
     header = 'Test:'
-
-    # switch to evaluation mode
     model.eval()
-
-    pred_all = []
-    target_all = []
-
+    pred_all, target_all = [], []
+    all_softmax_outputs = []
+    all_true_labels = []
     for batch in metric_logger.log_every(data_loader, 10, header):
-        images = batch[0]
-        target = batch[1] if len(batch) > 1 else batch[-1]
+        images, target = batch[0], batch[1]
         images = images.to(device, non_blocking=True)
         target = target.to(device, non_blocking=True)
 
-        # compute output
-        with torch.amp.autocast(str(device)):  # type: ignore
+        with torch.amp.autocast(device_type=device.type, dtype=torch.float16):
             output = model(images)
             loss = criterion(output, target)
+        
+        pred_all.extend(torch.argmax(output, dim=1).cpu().numpy())
+        target_all.extend(target.cpu().numpy())
+        acc1, acc5 = accuracy(output, target, topk=(1, 3))
+        all_softmax_outputs.append(torch.nn.functional.softmax(output, dim=1))
+        all_true_labels.append(target)
 
-            # Apply softmax to get probabilities for all classes
-            probabilities = F.softmax(output, dim=1)
-            # Get the predicted class (index of the highest probability)
-            pred = torch.argmax(probabilities, dim=1)
-
-        pred_all.extend(pred.cpu().numpy().astype(int))
-        target_all.extend(target.cpu().numpy().astype(int))
-
-        acc1, acc5 = accuracy(output, target, topk=(1, 5))
-        batch_size = images.shape[0]
         metric_logger.update(loss=loss.item())
-        metric_logger.meters['acc1'].update(acc1.item() / 100, n=batch_size)
-        metric_logger.meters['acc5'].update(acc5.item() / 100, n=batch_size)
+        metric_logger.meters['acc1'].update(acc1.item() / 100, n=images.shape[0])
+        metric_logger.meters['acc5'].update(acc5.item() / 100, n=images.shape[0])
 
-    # 转为 NumPy
-    target_all_np = np.array(target_all, dtype=int)
-    pred_all_np = np.array(pred_all, dtype=int)
+    target_all_np, pred_all_np = np.array(target_all), np.array(pred_all)
+    macro_prec, macro_rec, macro_f1, _ = precision_recall_fscore_support(target_all_np, pred_all_np, average='weighted', zero_division=0)
 
-    # 计算加权的 Precision/Recall/F1
-    macro = precision_recall_fscore_support(target_all_np, pred_all_np, average='weighted')
-    # 混淆矩阵
+    all_softmax_outputs = torch.cat(all_softmax_outputs, dim=0)
+    all_true_labels = torch.cat(all_true_labels, dim=0)
+
+    ece = calculate_ece(all_softmax_outputs, all_true_labels)
+    metric_logger.add_meter('ece', misc.SmoothedValue(window_size=1, fmt='{value:.4f}'))
+    metric_logger.meters['ece'].update(ece)
+
     cm = confusion_matrix(target_all_np, pred_all_np)
-
-    # 同步日志
-    metric_logger.synchronize_between_processes()
-    print('* Acc@1 {top1.global_avg:.4f} Acc@5 {top5.global_avg:.4f} loss {losses.global_avg:.4f}'
-          .format(top1=metric_logger.acc1, top5=metric_logger.acc5, losses=metric_logger.loss))
-    print('* Pre {macro_pre:.4f} Rec {macro_rec:.4f} F1 {macro_f1:.4f}'
-          .format(macro_pre=macro[0], macro_rec=macro[1], macro_f1=macro[2]))
-
-    # 构建返回字典
-    test_state = {k: meter.global_avg for k, meter in metric_logger.meters.items()}
-    test_state['macro_pre'] = macro[0]
-    test_state['macro_rec'] = macro[1]
-    test_state['macro_f1'] = macro[2]
-    test_state['cm'] = cm
-
-    # 计算 FPR 与 FNR（宏平均）
     total_samples = target_all_np.shape[0]
     n_classes = cm.shape[0]
     fpr_list, fnr_list = [], []
@@ -269,156 +324,37 @@ def evaluate(data_loader, model, device, is_test=False, cla=None):
         fn = cm[i, :].sum() - tp
         fp = cm[:, i].sum() - tp
         tn = total_samples - tp - fp - fn
+        
         fpr_i = fp / (fp + tn) if (fp + tn) > 0 else 0.0
         fnr_i = fn / (fn + tp) if (fn + tp) > 0 else 0.0
         fpr_list.append(fpr_i)
         fnr_list.append(fnr_i)
-    test_state['fpr'] = sum(fpr_list) / n_classes
-    test_state['fnr'] = sum(fnr_list) / n_classes
+    
+    fpr = np.mean(fpr_list)
+    fnr = np.mean(fnr_list)
+
+    metric_logger.synchronize_between_processes()
+    test_state = {k: meter.global_avg for k, meter in metric_logger.meters.items()}
+    test_state.update({
+        'macro_pre': macro_prec, 
+        'macro_rec': macro_rec, 
+        'macro_f1': macro_f1,
+        'fpr': fpr,
+        'fnr': fnr,
+        'ece' : ece
+    })
 
     if is_test:
-        print(classification_report(
-            target_all_np, pred_all_np,
-            target_names=cla, zero_division=0, digits=4
-        ))
+        print(classification_report(target_all_np, pred_all_np, target_names=cla, zero_division=0, digits=4))
+        
+        if args and hasattr(args, 'datasets') and hasattr(args, 'seed'):
+            output_filename = f'confusion_matrix_{args.datasets}_seed{args.seed}.pdf'
+        else:
+            output_filename = 'confusion_matrix.pdf' # 提供一个默认文件名
+        
+        # plot_confusion_matrix(target_all_np, pred_all_np, cla, output_filename)
 
     return test_state
-
-# ============================================================
-# 1. 计算非符合度分数  (Split-CP 用)
-# ------------------------------------------------------------
-@torch.no_grad()
-def compute_non_conformity_scores(
-        model: torch.nn.Module,
-        data_loader: Iterable,
-        device: torch.device):
-    """
-    计算模型在给定数据集上的非符合度分数。
-    非符合度分数定义为 -P(真实标签 | 样本)，分数越大越“不符合”。
-    """
-    model.eval()
-    all_scores, all_true = [], []
-
-    for batch in data_loader:
-        images  = batch[0].to(device, non_blocking=True)
-        targets = batch[1].to(device, non_blocking=True)   # 硬标签
-
-        with torch.amp.autocast(str(device)):
-            logits = model(images)
-            probs  = F.softmax(logits, dim=1)
-
-        # 取出真实标签对应的预测概率
-        p_true = probs.gather(1, targets.unsqueeze(1)).squeeze()
-        scores = -p_true                                    # 方向改为负号
-
-        all_scores.extend(scores.cpu().numpy())
-        all_true.extend(targets.cpu().numpy())
-
-    return np.array(all_scores), np.array(all_true)
-
-
-
-# ======================================================================
-# 3. 推理 + CCR / IHDS
-# ----------------------------------------------------------------------
-
-@torch.no_grad()
-def compute_conformal_metrics(model, args,
-                              calibration_data_loader,
-                              test_data_loader,
-                              device,
-                              alpha: float,
-                              use_ihds: bool = True):
-    """
-    λ-加权 Conformalized Credal Regions (CCR) / IHDS 评估
-    《Stutz et al., 2023》算法 1-2 的 PyTorch 实现
-    """
-    model.eval()
-
-    # ---------- Step-1：校准集非一致性分数 e(x, λ) ----------
-    cal_scores = []
-    for batch in calibration_data_loader:
-        if not args.disable_soft:
-            samples, targets, lams = batch
-            lams = lams.float()
-        else:
-            # 退化到 one-hot λ
-            samples, targets = batch
-            with torch.no_grad():
-                _logits = model(samples.to(device))
-            K = _logits.shape[1]
-            lams = torch.zeros((targets.size(0), K), device=targets.device)
-            lams[torch.arange(targets.size(0)), targets] = 1.
-
-        logits = model(samples.to(device))
-        probs  = torch.softmax(logits, dim=1).cpu()
-        e      = 1 - (probs * lams).sum(dim=1)          # λ-加权非一致性
-        cal_scores.extend(e.numpy())
-
-    tau         = np.quantile(cal_scores, 1 - alpha)  # (1-α) 分位点阈值
-    prob_thresh = 1 - tau                             # 因 e = –p
-    n_cal       = len(cal_scores)
-
-    # ---------- Step-2：在测试集上评估 ----------
-    n_cov, n_fp, set_sizes, total = 0, 0, [], 0      # n_fp counts false-positives
-
-    for batch in test_data_loader:
-        samples = batch[0].to(device, non_blocking=True)
-        targets = batch[1].cpu().numpy()
-        logits  = model(samples)
-        probs   = torch.softmax(logits, dim=1).cpu().numpy()
-
-        if not use_ihds:  # ------------ IHDS 分支 ------------
-            for p, y in zip(probs, targets):
-                # 1) plausibility region c(x)
-                c_idx = np.where(p >= prob_thresh)[0]
-                if c_idx.size == 0:  # 极端情况退化到 top-1
-                    c_idx = np.array([int(p.argmax())])
-
-                # 2) δ 修正项 (Stutz Prop-6)
-                delta    = (len(c_idx) - 1) / (n_cal + 1)
-                sorted_c = c_idx[np.argsort(-p[c_idx])]
-
-                # 3) 贪心累加直到 1-α+δ
-                cum, ihds = 0.0, []
-                for k in sorted_c:
-                    cum   += p[k]
-                    ihds.append(int(k))
-                    if cum >= 1 - alpha + delta:
-                        break
-                pred_set = np.array(ihds, dtype=int)
-
-                # 4) 统计覆盖率与误报
-                if y in pred_set:
-                    n_cov += 1
-                else:
-                    n_fp  += 1
-                set_sizes.append(len(pred_set))
-                total += 1
-
-        else:  # ------------ 纯 CCR 分支 ------------
-            for p, y in zip(probs, targets):
-                pred_set = np.where(p >= prob_thresh)[0]
-                if pred_set.size == 0:
-                    pred_set = np.array([int(p.argmax())])
-
-                if y in pred_set:
-                    n_cov += 1
-                else:
-                    n_fp  += 1
-                set_sizes.append(len(pred_set))
-                total += 1
-
-    # ---------- 计算 FPR ----------
-    fpr = n_fp / total if total > 0 else 0.0
-
-    return {
-        "empirical_coverage":           n_cov / total,
-        "fpr":          fpr,
-        "average_prediction_set_size":  float(np.mean(set_sizes)),
-        "conformal_threshold":          prob_thresh
-    }
-
 
 class EarlyStopping:
     def __init__(self, patience=7, min_delta=0, monitor='test_loss', mode=None):
@@ -426,58 +362,84 @@ class EarlyStopping:
         self.min_delta = min_delta
         self.monitor = monitor
         
-        # 根据监控指标的名称自动推断模式
         if mode is None:
-            if 'loss' in monitor:
-                self.mode = 'min'
-            elif 'acc' in monitor or 'f1' in monitor or 'precision' in monitor or 'recall' in monitor:
-                self.mode = 'max'
-            else:
-                raise ValueError(f"Could not infer mode for monitor metric '{monitor}'. Please specify 'mode' ('min' or 'max').")
+            self.mode = 'max' if 'acc' in monitor or 'f1' in monitor else 'min'
         else:
-            if mode not in ['min', 'max']:
-                raise ValueError("Mode must be 'min' or 'max'.")
             self.mode = mode
 
-        self.best_metric = float('inf') if self.mode == 'min' else float('-inf')
+        self.best_metric = -float('inf') if self.mode == 'max' else float('inf')
         self.epochs_no_improve = 0
         self.early_stop = False
-        self.best_epoch = -1 # 记录最佳 epoch
+        self.best_epoch = -1
 
-        print(f"EarlyStopping initialized: monitor='{self.monitor}', mode='{self.mode}', patience={self.patience}, min_delta={self.min_delta}")
+        print(f"EarlyStopping initialized: monitor='{self.monitor}', mode='{self.mode}', patience={self.patience}")
 
     def __call__(self, current_metric, epoch, model, optimizer, loss_scaler, args):
-        # 由于已移除分布式训练，model 就是 model_without_ddp
-        model_to_save = model 
-
         improved = False
-        if self.mode == 'min':
-            if current_metric < self.best_metric - self.min_delta:
-                self.best_metric = current_metric
-                self.epochs_no_improve = 0
-                self.best_epoch = epoch
-                improved = True
-            else:
-                self.epochs_no_improve += 1
-        else: # mode == 'max'
+        if self.mode == 'max':
             if current_metric > self.best_metric + self.min_delta:
-                self.best_metric = current_metric
-                self.epochs_no_improve = 0
-                self.best_epoch = epoch
                 improved = True
-            else:
-                self.epochs_no_improve += 1
+        else:
+            if current_metric < self.best_metric - self.min_delta:
+                improved = True
 
-        # 仅当有改进时才保存模型
         if improved:
-            # misc.save_model 函数期望 model_without_ddp 作为参数，我们这里传递 model_to_save (即 model)
-            misc.save_model(args, epoch, model_to_save, model_to_save, optimizer, loss_scaler, name='best_model')
+            self.best_metric = current_metric
+            self.epochs_no_improve = 0
+            self.best_epoch = epoch
+            misc.save_model(args=args, epoch=epoch, model=model, model_without_ddp=model, optimizer=optimizer, loss_scaler=loss_scaler, name=f'best_model_{args.cp_method}{'non' if args.nonvpn else ''}')
             print(f"Saved best model at epoch {epoch} with {self.monitor}: {self.best_metric:.4f}")
-
+        else:
+            self.epochs_no_improve += 1
 
         if self.epochs_no_improve >= self.patience:
             self.early_stop = True
-            print(f"Early stopping triggered! No improvement for {self.patience} epochs on {self.monitor}.")
+            print(f"Early stopping triggered! No improvement for {self.patience} epochs.")
             print(f"Best {self.monitor}: {self.best_metric:.4f} at epoch {self.best_epoch}")
 
         return self.early_stop
+
+
+def compute_set_based_metrics(all_pred_sets, all_true_labels, num_classes):
+    """
+    为预测集计算宏平均的FPR和FNR。
+    """
+    fp_per_class = defaultdict(int)
+    fn_per_class = defaultdict(int)
+    tn_per_class = defaultdict(int)
+    tp_per_class = defaultdict(int) # 虽然计算FPR/FNR用不到，但为了完整性
+
+    for pred_set, true_label in zip(all_pred_sets, all_true_labels):
+        # FN: 真实标签不在预测集中
+        if true_label not in pred_set:
+            fn_per_class[true_label] += 1
+        else:
+            tp_per_class[true_label] += 1
+
+        # FP 和 TN:
+        for k in range(num_classes):
+            if k != true_label: # 对于所有非真实标签
+                if k in pred_set:
+                    fp_per_class[k] += 1 # 错误地包含了
+                else:
+                    tn_per_class[k] += 1 # 正确地排除了
+
+    fpr_list, fnr_list = [], []
+    for k in range(num_classes):
+        # FPR = FP / (FP + TN)
+        fp = fp_per_class[k]
+        tn = tn_per_class[k]
+        fpr = fp / (fp + tn) if (fp + tn) > 0 else 0.0
+        fpr_list.append(fpr)
+
+        # FNR = FN / (FN + TP)
+        fn = fn_per_class[k]
+        tp = tp_per_class[k]
+        fnr = fn / (fn + tp) if (fn + tp) > 0 else 0.0
+        fnr_list.append(fnr)
+
+    return {
+        "macro_fpr": np.mean(fpr_list),
+        "macro_fnr": np.mean(fnr_list)
+    }
+

@@ -1,7 +1,7 @@
 import math
 
 def adjust_learning_rate(optimizer, epoch, args):
-    epochs = args.phase1_epochs+args.phase2_epochs+args.phase3_epochs
+    epochs = args.p1+args.p2+args.p3
     """Decay the learning rate with half-cycle cosine after warmup"""
     if epoch < args.warmup_epochs:
         lr = args.lr * epoch / args.warmup_epochs 

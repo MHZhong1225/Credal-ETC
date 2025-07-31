@@ -54,11 +54,26 @@ def prepare_dataloaders(args):
     """准备训练、验证和测试的数据加载器"""
     transform = T.Compose([T.Resize((args.input_size, args.input_size)), T.ToTensor(), T.Normalize([0.5], [0.5]) # 归一化到[-1, 1]
     ])
-    few_shot = str(args.shot)
+    if args.nonvpn:
+        few_shot = str(args.shot) + '/nonvpn/'
+    else:
+        few_shot = str(args.shot)
     train_df = pd.read_csv(os.path.join(args.data_path, few_shot, "train.csv"))
     val_df = pd.read_csv(os.path.join(args.data_path, few_shot, "val.csv"))
     test_df = pd.read_csv(os.path.join(args.data_path, few_shot, "test.csv"))
-
+    # --- vvvvvv  新增的核心筛选逻辑 vvvvvv ---
+    if args.target_classes:
+        # print(f"Filtering dataset to only include classes: {args.target_classes}")
+        
+        # 筛选每一个DataFrame，只保留标签在目标列表中的行
+        train_df = train_df[train_df['label'].isin(args.target_classes)].reset_index(drop=True)
+        val_df = val_df[val_df['label'].isin(args.target_classes)].reset_index(drop=True)
+        test_df = test_df[test_df['label'].isin(args.target_classes)].reset_index(drop=True)
+        
+        # print("Filtering complete.")
+        if len(train_df) == 0:
+            raise ValueError("No samples left in the training set after filtering. Please check your class names.")
+    # --- ^^^^^^ 筛选逻辑结束 ^^^^^^ ---
     # ----- load & align soft labels by flow_id -----
     soft_train = None
     if not args.disable_soft:
@@ -71,6 +86,12 @@ def prepare_dataloaders(args):
 
             merged = train_df.merge(soft_df, on="flow_id", how="left")
             sl_cols = [c for c in merged.columns if c.startswith("sl_") or c in soft_df.columns.difference(["flow_id"])]
+            
+            missing_mask = merged[sl_cols].isna().any(axis=1)
+            num_missing  = missing_mask.sum()
+            if num_missing:
+                print(f"[DEBUG] {num_missing} / {len(merged)} flows missing soft labels")
+                print("Examples:", merged.loc[missing_mask, "flow_id"].head())
 
             train_classes = sorted(train_df["label"].unique())
             try:
@@ -86,7 +107,7 @@ def prepare_dataloaders(args):
                 raise RuntimeError("soft_labels 行数与 train_df 不一致（merge 之后仍缺失）")
 
     # Split train dataset into train and calibration subsets
-    calib_ratio = args.calib               # 10% 作为校准集
+    calib_ratio = args.calib
     train_len   = int((1 - calib_ratio) * len(train_df))
     calib_len   = len(train_df) - train_len
     train_idx, calib_idx = torch.utils.data.random_split(range(len(train_df)), [train_len, calib_len], generator=torch.Generator().manual_seed(args.seed))
