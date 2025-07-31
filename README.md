@@ -2,66 +2,91 @@
 
 This repository contains the code for the paper:
 <br>
-***Conformalized Credal Regions for Trustworthy Encrypted Traffic Classification via Semantic Plausibility***
+***Conformal Trustworthy Encrypted Traffic Classification***
 <br>
 
-
-
-
+---
+## 📑 Contents
+| Section | Description |
+| :------ | :---------- |
+| [1&nbsp;·&nbsp;Overview](#1-overview) | What problem we solve and how |
+| [2&nbsp;·&nbsp;Quick Start](#2-quick-start) | One-command demo |
+| [3&nbsp;·&nbsp;Dataset & Pre-processing](#3-dataset--pre-processing) | From raw **PCAP** to train/val/test CSVs |
+| [4&nbsp;·&nbsp;Plausibility-Vector Generation](#4-plausibility-vector-generation) | Soft-label construction with LLM agents |
+| [5&nbsp;·&nbsp;Fine-tuned Checkpoints](#5-fine-tuned-checkpoints) | Ready-to-use models |
+| [6&nbsp;·&nbsp;Dependencies](#6-dependencies) | Exact software versions |
+---
 ## Overview
 
-<!-- <img src="YaTC.png"> -->
+<img src="Credal-ETC.png">
 
-<!-- The training strategy of YaTC is divided into two stages: pre-training stage and fine-tuning stage. -->
+Illustration of the proposed Credal-ETC.
+---
+## 2. Quick Start
+```bash
+# 1 Create the conda environment
+conda env create -f environment.yml
+conda activate credal-etc
 
-## The Pre-trained Model
+# 2 Download & unzip the dataset
+ # follow the manual links below
+
+# 3 End-to-end demo: fine-tuning with CP calibration
+python fine-tune.py \
+  --data_path ./data/ISCXVPN/1000 \
+  --alpha_cp 0.05   --delta_ihds 0.05 \
+  --calib 0.9       --eval
+```
+---
+## 3. Dataset & Pre-processing
+
+| Step   | Script                            | Summary                                                      |
+| ------ | --------------------------------- | ------------------------------------------------------------ |
+| **a.** | `data/packet/pcap2json.py`        | Extract per-packet meta-data from *.pcap*.                   |
+| **b.** | `data/packet/concat.py`           | Merge statistical features with meta-data.                   |
+| **c.** | *(optional)* `data/packet/mfr.py` | Build **MFR matrices** (needed for YaTC).                    |
+| **d.** | `data_process.py`                 | Split flows into `train/val/test` for arbitrary *n-shot* settings. |
+---
+### Available Corpora
+
+| Dataset       | Link                                      |
+| ------------- | ----------------------------------------- |
+| ISCX-VPN 2016 | https://www.unb.ca/cic/datasets/vpn.html  |
+| ISCX-Tor 2016 | https://www.unb.ca/cic/datasets/tor.html  |
+| USTC-TFC 2016 | https://github.com/davidyslu/USTC-TFC2016 |
+
+Unzip under `./data/`, e.g.:
 
 ```
-Path: ./output_dir/pretrained-model.pth
+data/
+└─ ISCXVPN/
+   └─ 1000/           # one split produced by data_process.py
+      ├─ train.csv
+      ├─ val.csv
+      ├─ test.csv
+      └─ soft_labels.csv
 ```
 
-Pre-trained model [Link](https://drive.google.com/file/d/1wWmZN87NgwujSd2-o5nm3HaQUIzWlv16/view?usp=drive_link)
+------
 
-## Datasets Information
+## 4. Plausibility-Vector Generation
 
-```
-Path: ./data
-```
-Datasets [Link](https://drive.google.com/file/d/1znKQpZ704Bh4EkaHUBJwztYgflFXPnHI/view?usp=sharing)
-
-### Number of class
-
-- ISCXVPN2016_MFR: 7
-- ISCXTor2016_MFR: 8
-- USTC-TFC2016_MFR: 20
-- CICIoT2022_MFR: 10
-
-## Dependency
-
-```
-python=3.8
-timm=0.3.2
-torch=1.9.0
-numpy=1.19.5
-scikit-learn=0.24.2
+```bash
+python main.py \
+  --pcap_dir ./data/packet \
+  --output   ./data/ISCXVPN/soft_labels.csv
 ```
 
-## Code Information
+`main.py` spawns multiple LLM agents, aggregates their votes and writes the resulting soft labels *per flow*.
 
-- data_process.py: process traffic pcap files of flows to MFR matires
-<!-- - models_YaTC: the code of the classifier model -->
-- pre-train.py: the code of pre-training stage
-- fine-tune.py: the code of fine-tuning stage
-
-
-## Pre-training
-
+---
+## 5. The Fine-tuned Model
 ```
-python pre-train.py --batch_size 128 --blr 1e-3 --steps 150000 --mask_ratio 0.9
+Path: ./modelpth/ISCXVPN/checkpoint-best_model_ihds.pth
 ```
+---
+## 6. Dependencies
 
-## Fine-tuning
+All exact versions are fixed in **`environment.yml`**.
 
-```
-python fine-tune.py --blr 2e-3 --epochs 200 --data_path ./data/ISCXVPN2016_MFR --nb_classes 7
-```
+------
