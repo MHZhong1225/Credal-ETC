@@ -14,7 +14,7 @@ from timm.data.mixup import Mixup
 from timm.loss import LabelSmoothingCrossEntropy, SoftTargetCrossEntropy
 from timm.models.layers import trunc_normal_
 
-import models_YaTC
+import models_backbone
 import utils.lr_decay as lrd
 import utils.misc as misc
 from utils.misc import NativeScalerWithGradNormCount as NativeScaler
@@ -22,7 +22,7 @@ import utils.pos_embed as pos_embed
 from utils.Dataloader import prepare_dataloaders
 
 def get_args_parser():
-    parser = argparse.ArgumentParser("YaTC Fine-tuning", add_help=False)
+    parser = argparse.ArgumentParser(add_help=False)
 
     # ------ Training phases ------ #
     g_train = parser.add_argument_group('Training')
@@ -41,7 +41,7 @@ def get_args_parser():
 
     # ------ Model ------ #
     g_model = parser.add_argument_group('Model')
-    g_model.add_argument('--model', default='TraFormer_YaTC', type=str)
+    g_model.add_argument('--model', default='TraFormer', type=str)
     g_model.add_argument('--input_size', default=40, type=int)
     g_model.add_argument('--drop_path', type=float, default=0.1)
     g_model.add_argument('--finetune', default='output_dir/pretrained_model.pth')
@@ -108,7 +108,7 @@ def setup(args):
 
 def build_model_optimizer(args, device):
     """Builds the model, optimizer, loss function, and other components."""
-    model = models_YaTC.__dict__[args.model](num_classes=args.nb_classes, drop_path_rate=args.drop_path)
+    model = models_backbone.__dict__[args.model](num_classes=args.nb_classes, drop_path_rate=args.drop_path)
 
     if args.finetune:
         checkpoint_path = f"modelpth/{args.datasets}/checkpoint-best_model_{args.cp_method}{'non' if args.nonvpn else ''}.pth" if args.eval else args.finetune
