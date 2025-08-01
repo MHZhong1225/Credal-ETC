@@ -66,7 +66,7 @@ APPLICATION CLASSES (keep order): {cls}
 datasets = 'ISCXTor'
 data_path = os.path.join('data', datasets , '1000') # ISCXVPN ISCXnonVPN ISCXTor USTCTFC
 flows_path = os.path.join(data_path, "train.csv")
-out_path = os.path.join(data_path,'1V', "soft_labels.csv")
+out_path = os.path.join(data_path, "soft_labels.csv")
 if datasets == "ISCXVPN":
     CLS = ["VPN-filetransfer","VPN-VoIP","VPN-traP2P","VPN-Chat","VPN-Email","VPN-Streaming","VPN-Browse"]
 elif datasets == "ISCXnonVPN":
