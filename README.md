@@ -18,8 +18,9 @@ This repository contains the code for the paper:
 ---
 ## Overview
 
-<img src="Credal-ETC.png" style="zoom:45%;" >
-Illustration of the proposed Credal-ETC
+<p align="center">
+  <img src="Credal-ETC.png" height="209" alt="Credal-ETC pipeline"/>
+</p>
 
 ---
 ## 2. Quick Start
