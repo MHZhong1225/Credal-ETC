@@ -69,199 +69,12 @@ flows_path = os.path.join(data_path, "train.csv")
 out_path = os.path.join(data_path,'1V', "soft_labels.csv")
 if datasets == "ISCXVPN":
     CLS = ["VPN-filetransfer","VPN-VoIP","VPN-traP2P","VPN-Chat","VPN-Email","VPN-Streaming","VPN-Browse"]
-    FEW_SHOT = ("""### Here are some examples of how to perform the analysis correctly: 
-            --- Example 1: Clear Case ---
-            [Input Features]:
-            {
-            "label": "VPN-Email",
-            "statistical profile":...
-            "dport": 53,
-            "proto": "UDP",
-            "dns_queries": "smtp.googlemail.com"
-            }
-            [Label]: "VPN-Email"
-            [Expert Reasoning]:
-            1.  Semantic Analysis: The DNS query for "smtp.googlemail.com" strongly indicates an email-related service (SMTP is the Simple Mail Transfer Protocol).
-            2.  Evidence of Composite Activity: I will examine the input features for conflicting signals. The only available metadata is the DNS query, which unambiguously points to Email. There are no other domains or statistical data to suggest a second activity. Therefore, no conflicting evidence is found.
-            3.  Probability Apportionment: The evidence overwhelmingly points to VPN-Email. I will assign a very high probability to this class.
-            4.  CRITICAL FINAL CHECK: The proposed distribution [0,0,0,0,0.95,0,0.05] has one class >= 0.7. This is valid. The small probability for Browse accounts for the DNS activity itself.
-            [Final JSON Output]:
-            [0.0, 0.0, 0.0, 0.0, 0.95, 0.0, 0.05]
-
-            --- Example 2: Ambiguous Evidence ---
-            [Input Features]:
-            {
-            "label": "VPN-VoIP",
-            "dport": 53,
-            "proto": "UDP",
-            "dns_queries": "clients6.google.com"
-            }
-            [Label]: "VPN-VoIP"
-            [Expert Reasoning]:
-            1.  Semantic Analysis: The label indicates a VoIP session. The DNS query "clients6.google.com" is a generic endpoint for many Google services, including Hangouts/Meet (which is VoIP), but also general background updates.
-            2.  Evidence of Composite Activity: The DNS query "clients6.google.com" itself presents ambiguity. It's used for VoIP services like Google Meet, but also for general browser and OS connectivity checks. Therefore, this single data point could support both the VoIP and Browse classes. This ambiguity is evidence of a potential composite activity.
-            3.  Probability Apportionment: The primary activity is given as VoIP. I will assign it the majority probability. A smaller portion will be assigned to VPN-Browse to account for the general-purpose nature of the DNS query evidence.
-            4.  CRITICAL FINAL CHECK: The distribution [0,0.8,0,0,0,0,0.2] has one class >= 0.7. This is valid.
-            [Final JSON Output]:
-            [0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.2]
-
-            --- Example 3: Tie-Breaker Rule ---
-            [Input Features]:
-            {
-            "label": "VPN-Chat",
-            "dport": 53,
-            "proto": "UDP",
-            "dns_queries": "www.facebook.com"
-            }
-            [Label]: "VPN-Chat"
-            [Expert Reasoning]:
-            1.  Semantic Analysis: The DNS query is for "www.facebook.com". This could be general Browse of Facebook, or it could be for the Facebook Chat service. This is ambiguous.
-            2.  Evidence of Composite Activity: The domain "www.facebook.com" inherently supports multiple application classes. Accessing this domain is a clear instance of 'Browse'. However, the same domain is the platform for Facebook's 'Chat' service. Therefore, the metadata itself points to two plausible activities. This is strong evidence of composite functionality.
-            3.  Probability Apportionment: I am uncertain between VPN-Chat and VPN-Browse. I must now apply the Tie-Breaker Rule. The rule states I must prioritize the provided Label. Therefore, I will assign the highest probability to VPN-Chat.
-            4.  CRITICAL FINAL CHECK: The proposed distribution [0,0,0,0.85,0,0,0.15] has one class >= 0.7. This is valid.
-            [Final JSON Output]:
-            [0.0, 0.0, 0.0, 0.85, 0.0, 0.0, 0.15]\n"""
-    )
 elif datasets == "ISCXnonVPN":
     CLS = ["Filetransfer","VoIP","Chat","Email","Streaming","Browse"]
-    FEW_SHOT = ("""### Here are some examples of how to perform the analysis correctly: 
-            --- Example 1: Clear Case ---
-            [Input Features]:
-            {
-            "label": "Email",
-            "dport": 53,
-            "proto": "UDP",
-            "dns_queries": "smtp.googlemail.com"
-            }
-            [Label]: "Email"
-            [Expert Reasoning]:
-            1.  Semantic Analysis: The DNS query for "smtp.googlemail.com" points specifically to the Simple Mail Transfer Protocol, a clear indicator of the Email class.
-            2.  Evidence of Composite Activity: I will examine the input features for conflicting signals. The only available metadata is the DNS query, which unambiguously points to Email. There are no other domains or statistical data to suggest a second activity. Therefore, no conflicting evidence is found.
-            3.  Probability Apportionment: The evidence points singularly to Email. I will assign a very high probability to this class. The small residual probability for Browse accounts for the DNS activity itself.
-            4.  CRITICAL FINAL CHECK: The distribution [0,0,0,0,0.95,0,0.05] has one class >= 0.7. This is valid.
-            [Final JSON Output]:
-            [0.0, 0.0, 0.0, 0.95, 0.0, 0.05]
-
-            --- Example 2: Ambiguous Evidence ---
-            [Input Features]:
-            {
-            "label": "VoIP",
-            "dport": 53,
-            "proto": "UDP",
-            "dns_queries": "clients6.google.com"
-            }
-            [Label]: "VoIP"
-            [Expert Reasoning]:
-            1.  Semantic Analysis: The label is VoIP. The DNS query "clients6.google.com" is a known generic endpoint for many Google services.
-            2.  Evidence of Composite Activity: The DNS query "clients6.google.com" itself presents ambiguity. It's used for VoIP services like Google Meet, but also for general browser and OS connectivity checks. Therefore, this single data point could support both the VoIP and Browse classes. This ambiguity is evidence of a potential composite activity.
-            3.  Probability Apportionment: The primary activity is given as VoIP. I will assign it the majority probability. A smaller portion will be assigned to Browse to account for the general-purpose nature of the DNS query evidence.
-            4.  CRITICAL FINAL CHECK: The distribution [0,0.8,0,0,0,0,0.2] has one class >= 0.7. This is valid.
-            [Final JSON Output]:
-            [0.0, 0.8, 0.0, 0.0, 0.0, 0.2]
-
-            --- Example 3: Overlapping Functions ---
-            [Input Features]:
-            {
-            "label": "Chat",
-            "dport": 53,
-            "proto": "UDP",
-            "dns_queries": "www.facebook.com"
-            }
-            [Label]: "Chat"
-            [Expert Reasoning]:
-            1.  Semantic Analysis: The DNS query is for "www.facebook.com".
-            2.  Evidence of Composite Activity: The domain "www.facebook.com" inherently supports multiple application classes. Accessing this domain is a clear instance of 'Browse'. However, the same domain is the platform for Facebook's 'Chat' service. Therefore, the metadata itself points to two plausible activities. This is strong evidence of composite functionality.
-            3.  Probability Apportionment: I am faced with evidence supporting both Chat and Browse. I must apply the Tie-Breaker Rule. The rule requires me to prioritize the provided Label. Therefore, I will assign the highest probability to Chat.
-            4.  CRITICAL FINAL CHECK: The distribution [0,0,0,0.85,0,0,0.15] has one class >= 0.7. This is valid.
-            [Final JSON Output]:
-            [0.0, 0.0, 0.85, 0.0, 0.0, 0.15]\n"""
-    )
 elif datasets == "ISCXTor":
     CLS = ["FTP","VoIP","Chat","Email","Streaming","Browsing","P2P"]
-    FEW_SHOT = """### EXAMPLE 1: Clear-cut Web Browse ###
-        ### COMPREHENSIVE FLOW ANALYSIS
-
-        A. HIGH-LEVEL FLOW PROFILE
-        - Protocol & Port: TCP on Dst-Port 443
-        - Duration: 15.51 s
-        - Flow Rate: 20.1 Pkts/s, 8500.5 Bytes/s
-        - Average Packet Size: 423.1 Bytes
-        - Protocol Stack: eth:ethertype:ip:tcp:tls
-        *Analyst's Note: The high-level profile gives a general overview. The protocol stack shows the encapsulation layers.*
-
-        B. DETAILED PACKET-LEVEL CHARACTERISTICS (from JSON)
-        - IP Time-To-Live (TTL): Mean=63.9, StdDev=0.2
-        *Analyst's Note: TTL values can sometimes hint at the sender's operating system or the network path distance.*
-        - TCP Data Length: Mean=350.2, StdDev=450.8, Max=1460
-        *Analyst's Note: The distribution of TCP data length reveals application data chunking patterns. High variance might suggest interactive traffic, while consistent large values suggest bulk transfer.*
-        - TCP Window Size: Mean=64200, Max=65535
-        *Analyst's Note: Window size is influenced by the OS network stack and can be a useful fingerprinting feature.*
-        - TLS Record Length: Mean=330.5, StdDev=440.1
-        *Analyst's Note: For encrypted traffic, TLS record size distribution is a key indicator for identifying applications like Browse, streaming, or chat.*
-
-        ### REASONING INSTRUCTIONS (Chain of Thought)
-        1.  Synthesize Profile: The flow is over TCP/443, the standard port for HTTPS, which strongly suggests 'Browse'. The statistics show moderate duration and packet rates. The key evidence is the high standard deviation in both TCP and TLS data lengths (StdDev > Mean is a strong signal of variance), which is characteristic of interactive web Browse (many small request/control packets mixed with varied-sized content packets like images and text).
-        2.  Evidence of Composite Activity: No strong evidence of other activities. The statistical profile aligns perfectly with the 'Browse' class.
-        3.  Probability Apportionment (Adjust): The ground-truth label is 'Browse'. All evidence points to this single class. Therefore, I will assign a very high probability to 'Browse'.
-        4.  CRITICAL FINAL CHECK (Hard Limit Rule): A high probability for 'Browse' (e.g., > 0.9) will satisfy the rule of having one and only one class >= 0.7.
-        5.  Apply the hard rules below. The evidence is not conflicting, so I will stick with the primary class.
-
-        ### HARD RULES
-        - Primary assumption: Browse is likely correct.
-        - If two classes are tied for highest based on the evidence, pick the provided Browse.
-        - Only when you have great, data-driven evidence of conflicting signals should you apportion significant probability to a secondary class. Otherwise, you will accept the original label.
-
-        ### FINAL OUTPUT
-        [0.01, 0.01, 0.01, 0.01, 0.01, 0.94, 0.01]"""
 elif datasets == "USTCTFC":
     CLS = ["Cridex","Geodo","Htbot","Miuref","Neris","Nsis-ay","Shifu","Tinba","Virut","Zeus","Benign"]
-    FEW_SHOT = ("""## EXAMPLE 1: Malware (Tinba C&C) ##
-        ### FLOW SUMMARY & ANALYSIS
-        1. Flow Profile:
-        - Protocol: TCP on Dst-Port 80, Duration: 2.15s, Packets: 10, Avg Pkt Size: 226.4 B
-        2. Transmission Pattern:
-        - Payload Size (L4): Avg 180.1 B, StdDev 50.3 B (stable). Packet Timing: Avg IAT 215.00 ms (bursty).
-        3. Application & Encryption Layer:
-        - Plaintext Protocol Found: HTTP, Sequence: /forum/gate.php
-
-        ### REASONING INSTRUCTIONS (Chain of Thought)
-        1.  Synthesize Profile: The flow is short, bursty, and uses plaintext HTTP on port 80.
-        2.  Search for Signatures: The application layer summary is a "smoking gun". The HTTP request to "/forum/gate.php" is a known C&C signature for the Tinba malware. The stable payload size further supports an automated, non-interactive process.
-        3.  Probability Apportionment (Adjust): The ground-truth is 'Tinba'. The evidence from the application summary is definitive. Assign very high probability to 'Tinba'.
-        4.  CRITICAL FINAL CHECK (Hard Limit Rule): A high probability for 'Tinba' is valid.
-        5.  Apply the hard rules below.
-        ### HARD RULES
-        - Primary assumption: Tinba is likely correct.
-        - If evidence is ambiguous, prioritize the provided Tinba.
-        - Apportion probability to other classes only when there is strong, data-driven evidence.
-
-        ### FINAL OUTPUT
-        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.98, 0.0, 0.0, 0.02]
-
-        ---
-
-        ## EXAMPLE 2: Benign Browsing ##
-        ### FLOW SUMMARY & ANALYSIS
-        1. Flow Profile:
-        - Protocol: TCP on Dst-Port 443, Duration: 15.51s, Packets: 302, Avg Pkt Size: 423.1 B
-        2. Transmission Pattern:
-        - Payload Size (L4): Avg 350.2 B, StdDev 450.8 B (highly variable). Packet Timing: Avg IAT 51.20 ms (bursty).
-        3. Application & Encryption Layer:
-        - TLS Encrypted. Record Size: Avg 330.5 B, StdDev 440.1 B.
-        ### REASONING INSTRUCTIONS (Chain of Thought)
-        1.  Synthesize Profile: This is a standard TLS-encrypted flow of moderate duration.
-        2.  Search for Signatures: The key indicators are in the transmission pattern. Both the payload size and TLS record size are "highly variable" (StdDev > Mean). This pattern of varied packet sizes is characteristic of interactive user web browsing, where many small and large resources are loaded. This strongly points to 'Benign' traffic.
-        3.  Probability Apportionment (Adjust): The ground-truth is 'Benign'. All evidence aligns with this classification. Assign high probability to 'Benign'.
-        4.  CRITICAL FINAL CHECK (Hard Limit Rule): A high probability for 'Benign' is valid.
-        5.  Apply the hard rules below.
-        ### HARD RULES
-        - Primary assumption: Benign is likely correct.
-        - If evidence is ambiguous, prioritize the provided Benign.
-        - Apportion probability to other classes only when there is strong, data-driven evidence.
-
-        ### FINAL OUTPUT
-        [0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.9]
-    """)
     Prompt_EN = """### TASK
         TRAFFIC CLASSES (keep order): {cls}
 
@@ -319,26 +132,20 @@ SYSTEM_MSG = ("You are an expert annotator for encrypted-traffic classification.
 
 # --- Models and Temperatures ---
 MODEL_NAMES = [
-    # "Qwen/Qwen2.5-7B-Instruct",
+    "Qwen/Qwen2.5-7B-Instruct",
     "Qwen/Qwen3-8B-FP8",
 ]
-# TEMPERATURES = [0.1, 0.2, 0.5, 0.7, 1.0]
+TEMPERATURES = [0.1, 0.2, 0.5, 0.7, 1.0]
 # TEMPERATURES = [0.1, 0.2, 1]
-TEMPERATURES = [1]
+# TEMPERATURES = [1]
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 _MODEL_CACHE = {}
 
 def build_messages(row):
-    """
-    为CSV行数据构建精简的、摘要式的messages。
-    该函数将原始统计数据提炼成几个关键的摘要字符串。
-    """
     vals = row.copy()
 
-    # --- 1. 将所有可能用到的字段转换为正确的数值类型 ---
-    # (这个列表可以保持完整，因为它只用于类型转换，不影响最终输出)
     if datasets == 'USTCTFC':
         numeric_keys_to_convert = [
             'duration','average_pkt_size', 'packet_count', 'json_frame_time_delta_mean', 
@@ -383,9 +190,7 @@ def build_messages(row):
         except (ValueError, TypeError):
             vals[key] = 0.0
 
-    # --- 2. 生成摘要信息 ---
 
-    # a. 流量基本画像
     proto = vals.get('proto', 'N/A')
     dport = vals.get('dport', 0)
     duration = vals.get('duration', 0.0)
@@ -393,7 +198,6 @@ def build_messages(row):
     avg_pkt_size = vals.get('average_pkt_size', 0.0)
     flow_profile = f"Protocol: {proto} on Dst-Port {dport}, Duration: {duration:.2f}s, Packets: {pkt_count:.0f}, Avg Pkt Size: {avg_pkt_size:.1f} B"
 
-    # b. 传输模式摘要 (Timing & Size)
     is_udp = proto == 'UDP'
     l4_len_mean = vals.get('json_udp_len_mean', 0.0) if is_udp else vals.get('json_tcp_len_mean', 0.0)
     l4_len_std = vals.get('json_udp_len_std', 0.0) if is_udp else vals.get('json_tcp_len_std', 0.0)
@@ -411,14 +215,12 @@ def build_messages(row):
     transmission_summary = (f"Payload Size (L4): Avg {l4_len_mean:.1f} B, StdDev {l4_len_std:.1f} B ({size_variability}). "
                             f"Packet Timing: Avg IAT {time_delta_mean:.2f} ms ({timing_variability}).")
 
-    # c. 加密与应用层摘要
     tls_len_mean = vals.get('json_tls_record_length_mean', 0.0)
     app_summary = "Not encrypted or no app data found."
     if tls_len_mean > 0:
         tls_len_std = vals.get('json_tls_record_length_std', 0.0)
         app_summary = f"TLS Encrypted. Record Size: Avg {tls_len_mean:.1f} B, StdDev {tls_len_std:.1f} B."
     else:
-        # 寻找任何一个可用的明文协议特征
         plaintext_keys = [
             'json_http_request_uri_sequence', 'json_stun_type_sequence', 
             'json_pop_command_sequence', 'json_smtp_command_sequence',
@@ -431,7 +233,6 @@ def build_messages(row):
                 app_summary = f"Plaintext Protocol Found: {protocol_name}, Sequence: {value}"
                 break
     
-    # --- 3. 准备最终传入Prompt的字典 ---
     final_vals = {
         'flow_profile': flow_profile,
         'transmission_summary': transmission_summary,
@@ -442,7 +243,7 @@ def build_messages(row):
     }
 
 
-    user_content = FEW_SHOT + Prompt_EN.format(**final_vals)
+    user_content = Prompt_EN.format(**final_vals)
     
     return [
         {"role": "system", "content": SYSTEM_MSG},
