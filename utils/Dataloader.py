@@ -14,7 +14,7 @@ class MRFDataset(Dataset):
         self.df = df.reset_index(drop=True)
         self.mfr_root = Path(mfr_root)
         self.transform = transform
-        self.soft_labels = soft_labels  # shape (N, K) or None
+        self.soft_labels = soft_labels
         self.class_to_idx = {label: idx for idx, label in enumerate(sorted(self.df['label'].unique()))}
         self.classes = list(self.class_to_idx.keys())
         
@@ -46,7 +46,7 @@ class MRFDataset(Dataset):
 
 
 def prepare_dataloaders(args):
-    transform = T.Compose([T.Resize((args.input_size, args.input_size)), T.ToTensor(), T.Normalize([0.5], [0.5]) # 归一化到[-1, 1]
+    transform = T.Compose([T.Resize((args.input_size, args.input_size)), T.ToTensor(), T.Normalize([0.5], [0.5])
     ])
     if args.nonvpn:
         few_shot = str(args.shot) + '/nonvpn/'
@@ -61,8 +61,6 @@ def prepare_dataloaders(args):
         val_df = val_df[val_df['label'].isin(args.target_classes)].reset_index(drop=True)
         test_df = test_df[test_df['label'].isin(args.target_classes)].reset_index(drop=True)
         
-        if len(train_df) == 0:
-            raise ValueError("No samples left in the training set after filtering. Please check your class names.")
 
     soft_train = None
     if not args.disable_soft:
@@ -91,11 +89,9 @@ def prepare_dataloaders(args):
 
             soft_train = merged.iloc[:, [merged.columns.get_loc(sl_cols[i]) for i in col_order]].to_numpy(dtype=np.float32)
 
-            # sanity
             if soft_train.shape[0] != len(train_df):
                 raise RuntimeError("soft_labels miss train_df")
 
-    # Split train dataset into train and calibration subsets
     calib_ratio = args.calib
     train_len   = int((1 - calib_ratio) * len(train_df))
     calib_len   = len(train_df) - train_len

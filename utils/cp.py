@@ -6,36 +6,10 @@ from scipy.optimize import linprog
 from itertools import chain, combinations
 import numpy as np
 
-def sharpen_lams(lams_raw: torch.Tensor, T=0.96, eps: float = 1e-9) -> torch.Tensor:
-    """Uses temperature scaling to sharpen soft labels (lams)."""
-
-    if T == 1.0:
-        return lams_raw
-    lams_raw = lams_raw + eps
-    logits = torch.log(lams_raw)
-    scaled_logits = logits / T
-    lams_sharp = F.softmax(scaled_logits, dim=-1)
-    return lams_sharp
 
 def compute_credal_region_bounds(p_vector: np.ndarray, prob_thresh: float):
-    """
-    Solve   p · λ ≥ prob_thresh ,  Σ λ = 1 ,  0 ≤ λ ≤ 1
-    to get per-class lower / upper bounds (underline / overline).
-
-    Parameters
-    ----------
-    p_vector : np.ndarray  shape (K,)
-        Soft-max probabilities for one sample.
-    prob_thresh : float
-        Conformal threshold found on the calibration set.
-
-    Returns
-    -------
-    underline : np.ndarray  shape (K,)
-    overline  : np.ndarray  shape (K,)
-    """
     K = len(p_vector)
-    A_ub, b_ub = [-p_vector], [-prob_thresh]      #  p·λ ≥ τ  ⇔  -p·λ ≤ -τ
+    A_ub, b_ub = [-p_vector], [-prob_thresh]
     A_eq, b_eq = [np.ones(K)], [1.0]
     bounds = (0.0, 1.0)
 
@@ -43,7 +17,7 @@ def compute_credal_region_bounds(p_vector: np.ndarray, prob_thresh: float):
     overline  = np.zeros(K)
 
     for k in range(K):
-        # ----- minimise λ_k -----
+
         c_min = np.zeros(K)
         c_min[k] = 1.0
         res_min = linprog(c=c_min,
@@ -51,11 +25,9 @@ def compute_credal_region_bounds(p_vector: np.ndarray, prob_thresh: float):
                           A_eq=A_eq, b_eq=b_eq,
                           bounds=bounds,
                           method="highs")
-        if not res_min.success:
-            raise ValueError("Infeasible credal LP (lower)")
+
         underline[k] = res_min.fun
 
-        # ----- maximise λ_k  (⇒  minimise −λ_k) -----
         c_max = np.zeros(K)
         c_max[k] = -1.0
         res_max = linprog(c=c_max,
@@ -63,14 +35,12 @@ def compute_credal_region_bounds(p_vector: np.ndarray, prob_thresh: float):
                           A_eq=A_eq, b_eq=b_eq,
                           bounds=bounds,
                           method="highs")
-        if not res_max.success:
-            raise ValueError("Infeasible credal LP (upper)")
+
         overline[k] = -res_max.fun
 
     return underline, overline
 
 def compute_ihds_from_bounds(underline_lambdas, overline_lambdas, delta):
-    """Computes the Imprecise Highest Density Set (IHDS) from probability bounds."""
     K = len(underline_lambdas)
     all_labels = np.arange(K)
     all_subsets = list(chain.from_iterable(combinations(all_labels, r) for r in range(1, K + 1)))
@@ -109,10 +79,10 @@ def compute_conformal_metrics_with_credal_region(model, args, calibration_loader
     e_list = []
     for x, _, lams_raw in calibration_loader:
         x = x.to(device)
-        lams = sharpen_lams(lams_raw.float().to(device)).cpu()
+        lams = (lams_raw.float().to(device)).cpu()
         # lams = 1
         p   = torch.softmax(model(x), dim=1).cpu()
-        e_list.extend((p * lams).sum(dim=1).numpy())         # e = p·λ  (higher = better)
+        e_list.extend((p * lams).sum(dim=1).numpy())
 
     e_arr = np.array(e_list)
     q = math.ceil((len(e_arr)+1)*(1-alpha))/len(e_arr)
@@ -237,7 +207,6 @@ def compute_prps_approximation(model, args, calibration_data_loader, test_data_l
     return res
     
 @torch.no_grad()
-
 def calibrate_ihds_threshold(model, calibration_data_loader, target_coverage, args):
     print(f"--- Calibrating prob_thresh to achieve target coverage >= {target_coverage:.4f} while minimizing set size ---")
     

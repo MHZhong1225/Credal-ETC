@@ -7,7 +7,6 @@ from collections import defaultdict
 import torch
 import torch.nn.functional as F
 import numpy as np
-from utils.misc import plot_confusion_matrix
 
 from timm.data import Mixup
 from timm.utils import accuracy
@@ -34,8 +33,6 @@ def compute_aps_metrics(model, args, calibration_data_loader, test_data_loader, 
     n_cal = len(cal_scores)
 
     # ==================== FIX HERE ====================
-    # 1. Convert list to numpy array
-    # 2. Change 'interpolation' to 'method'
     cal_scores_np = np.array(cal_scores)
     q_hat = np.quantile(cal_scores_np, q=math.ceil((n_cal + 1) * (1 - alpha)) / n_cal, method='higher')
     # ==================================================
@@ -74,7 +71,6 @@ def compute_aps_metrics(model, args, calibration_data_loader, test_data_loader, 
     total_cpu_time = sum(cpu_times_per_batch)
     avg_sample_time = total_cpu_time / total
     print(f"Average CPU ftime per SAMPLE: {avg_sample_time * 1000:.4f} ms")
-    # vvv--- 修改返回的字典 ---vvv
     return {"empirical_coverage": n_cov / total, "miscoverage_rate": n_fp / total, "average_prediction_set_size": float(np.mean(set_sizes)), "all_pred_sets": all_pred_sets, "all_true_labels": all_true_labels}
 
 
@@ -94,8 +90,6 @@ def compute_regular_cp_metrics(model, args, calibration_data_loader, test_data_l
     n_cal = len(cal_scores)
     
     # ==================== FIX HERE ====================
-    # 1. Convert list to numpy array
-    # 2. Change 'interpolation' to 'method'
     cal_scores_np = np.array(cal_scores)
     q_hat = np.quantile(cal_scores_np, q=math.ceil((n_cal + 1) * (1 - alpha)) / n_cal, method='higher')
     # ==================================================
@@ -105,7 +99,7 @@ def compute_regular_cp_metrics(model, args, calibration_data_loader, test_data_l
     cpu_times_per_batch = [] 
 
     n_cov, n_fp, set_sizes, total = 0, 0, [], 0
-    all_pred_sets, all_true_labels = [], [] # <--- 新增
+    all_pred_sets, all_true_labels = [], [] 
     for samples, targets in test_data_loader:
         samples, targets_np = samples.to(device, non_blocking=True), targets.cpu().numpy()
         probs = F.softmax(model(samples), dim=1).cpu().numpy()
@@ -115,8 +109,8 @@ def compute_regular_cp_metrics(model, args, calibration_data_loader, test_data_l
             pred_set = np.where(p >= prob_thresh)[0]
             if pred_set.size == 0: pred_set = np.array([p.argmax()])
 
-            all_pred_sets.append(pred_set) # <--- 新增
-            all_true_labels.append(y)      # <--- 新增
+            all_pred_sets.append(pred_set)
+            all_true_labels.append(y)  
             if y in pred_set: n_cov += 1
             else: n_fp += 1
             set_sizes.append(len(pred_set))
@@ -126,7 +120,6 @@ def compute_regular_cp_metrics(model, args, calibration_data_loader, test_data_l
     total_cpu_time = sum(cpu_times_per_batch)
     avg_sample_time = total_cpu_time / total
     print(f"Average CPU ftime per SAMPLE: {avg_sample_time * 1000:.4f} ms")
-    # vvv--- 修改返回的字典 ---vvv
     return {"empirical_coverage": n_cov / total, "miscoverage_rate": n_fp / total, "average_prediction_set_size": float(np.mean(set_sizes)), "all_pred_sets": all_pred_sets, "all_true_labels": all_true_labels}
 
 
@@ -243,22 +236,8 @@ def train_one_epoch_cp(model: torch.nn.Module, criterion: torch.nn.Module, data_
     print("Averaged stats:", metric_logger)
     return {k: m.global_avg for k, m in metric_logger.meters.items()}
 
-# engine.py
-# In utils/misc.py or a similar utility file
-
 
 def calculate_ece(softmax_outputs, true_labels, n_bins=15):
-    """
-    Calculates the Expected Calibration Error of a model.
-    
-    Args:
-        softmax_outputs (torch.Tensor): A tensor of shape (N, C) with softmax probabilities.
-        true_labels (torch.Tensor): A tensor of shape (N) with true labels.
-        n_bins (int): The number of bins to use for bucketing confidences.
-        
-    Returns:
-        float: The ECE value.
-    """
     confidences, predictions = torch.max(softmax_outputs, 1)
     accuracies = predictions.eq(true_labels)
     
@@ -275,8 +254,8 @@ def calculate_ece(softmax_outputs, true_labels, n_bins=15):
             ece += torch.abs(avg_confidence_in_bin - accuracy_in_bin) * prop_in_bin
             
     return ece.item()
+
 @torch.no_grad()
-# 1. 修改函数定义，增加 args=None
 def evaluate(data_loader, model, device, is_test=False, cla=None, args=None):
     """Evaluation function."""
     criterion = torch.nn.CrossEntropyLoss()
@@ -350,7 +329,7 @@ def evaluate(data_loader, model, device, is_test=False, cla=None, args=None):
         if args and hasattr(args, 'datasets') and hasattr(args, 'seed'):
             output_filename = f'confusion_matrix_{args.datasets}_seed{args.seed}.pdf'
         else:
-            output_filename = 'confusion_matrix.pdf' # 提供一个默认文件名
+            output_filename = 'confusion_matrix.pdf'
         
         # plot_confusion_matrix(target_all_np, pred_all_np, cla, output_filename)
 
@@ -401,28 +380,24 @@ class EarlyStopping:
 
 
 def compute_set_based_metrics(all_pred_sets, all_true_labels, num_classes):
-    """
-    为预测集计算宏平均的FPR和FNR。
-    """
+
     fp_per_class = defaultdict(int)
     fn_per_class = defaultdict(int)
     tn_per_class = defaultdict(int)
-    tp_per_class = defaultdict(int) # 虽然计算FPR/FNR用不到，但为了完整性
+    tp_per_class = defaultdict(int) 
 
     for pred_set, true_label in zip(all_pred_sets, all_true_labels):
-        # FN: 真实标签不在预测集中
         if true_label not in pred_set:
             fn_per_class[true_label] += 1
         else:
             tp_per_class[true_label] += 1
 
-        # FP 和 TN:
         for k in range(num_classes):
-            if k != true_label: # 对于所有非真实标签
+            if k != true_label:
                 if k in pred_set:
-                    fp_per_class[k] += 1 # 错误地包含了
+                    fp_per_class[k] += 1 
                 else:
-                    tn_per_class[k] += 1 # 正确地排除了
+                    tn_per_class[k] += 1 
 
     fpr_list, fnr_list = [], []
     for k in range(num_classes):

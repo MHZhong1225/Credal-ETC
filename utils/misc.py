@@ -4,13 +4,11 @@ from collections import defaultdict, deque
 import torch
 from pathlib import Path
 
-import datetime
 import numpy as np
 import seaborn as sns
 import matplotlib.pyplot as plt
 from sklearn.metrics import confusion_matrix
 
-# inf = float('inf') # Using float('inf') directly is fine
 def plot_confusion_matrix(y_true, y_pred, class_labels, output_filename="confusion_matrix.pdf"):
 
     cm = confusion_matrix(y_true, y_pred)
@@ -77,15 +75,6 @@ class SmoothedValue(object):
         No-op for non-distributed training.
         """
         return
-        # Original distributed logic removed:
-        # if not is_dist_avail_and_initialized():
-        #     return
-        # t = torch.tensor([self.count, self.total], dtype=torch.float64, device='cuda')
-        # dist.barrier()
-        # dist.all_reduce(t)
-        # t = t.tolist()
-        # self.count = int(t[0])
-        # self.total = t[1]
 
     @property
     def median(self):
@@ -182,30 +171,6 @@ class MetricLogger(object):
             iter_time.update(time.time() - end)
             if i % print_freq == 0 or i == len(iterable) - 1:
                 pass
-            #     eta_seconds = iter_time.global_avg * (len(iterable) - i)
-            #     eta_string = str(datetime.timedelta(seconds=int(eta_seconds)))
-            #     if torch.cuda.is_available():
-            #         print(log_msg.format(
-            #             i, len(iterable), eta=eta_string,
-            #             meters=str(self),
-            #             time=str(iter_time), data=str(data_time),
-            #             memory=torch.cuda.max_memory_allocated() / MB))
-            #     else:
-            #         print(log_msg.format(
-            #             i, len(iterable), eta=eta_string,
-            #             meters=str(self),
-            #             time=str(iter_time), data=str(data_time)))
-            # i += 1
-            # end = time.time()
-        # total_time = time.time() - start_time
-        # total_time_str = str(datetime.timedelta(seconds=int(total_time)))
-        # print('{} Total time: {} ({:.4f} s / it)'.format(
-        #     header, total_time_str, total_time / len(iterable)))
-
-# Removed all distributed setup functions:
-# setup_for_distributed, is_dist_avail_and_initialized, get_world_size,
-# get_rank, is_main_process, save_on_master, init_distributed_mode
-
 
 class NativeScalerWithGradNormCount:
     state_dict_key = "amp_scaler"
